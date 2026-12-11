@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.1] - 2026-12-11
+
+**Fixed:** a PKCS#12 file without its .pfx or .p12 extension made openssl
+ask for a pass phrase while certlook was still finding out what the file
+is. certlook now checks for PKCS#12 first, and its probes never ask.
+
 ## [0.1.0] - 2026-12-11
 
 The first release of certlook: show certificates, and save them in another format, without remembering openssl's options. One bash script.

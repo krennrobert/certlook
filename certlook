@@ -3,7 +3,7 @@
 # Needs bash (3.2 or later) and openssl. Linux, macOS, Git Bash on Windows.
 # MIT License, see LICENSE. https://github.com/krennrobert/certlook
 
-VERSION=0.1.0
+VERSION=0.1.1
 
 usage() {
     cat <<'EOF'
@@ -151,11 +151,14 @@ load() {        # SOURCE
     [[ -r "$f" ]] || die "${src}: cannot read it"
     case "$(lower "$src")" in *.pfx|*.p12) read_p12 "$f"; return ;; esac
     if grep -q -- '-----BEGIN ' "$f" 2>/dev/null; then read_pem "$f"
+    # PKCS#12 first: openssl 3 asks for its password when another probe
+    # reads it.
+    elif is_p12 "$f"; then read_p12 "$f"
     elif add_cert "$f" DER; then :
     elif ossl pkcs7 -inform DER -in "$f" -print_certs -out "$T/p7.pem" 2>/dev/null; then read_pem "$T/p7.pem"
     elif ossl req -inform DER -in "$f" -out "$T/csr.pem" 2>/dev/null; then CSR="$T/csr.pem"
-    elif ossl pkey -inform DER -in "$f" -out "$T/key.pem" 2>/dev/null; then KEY="$T/key.pem"
-    elif is_p12 "$f"; then read_p12 "$f"
+    # A probe never asks for a pass phrase (an empty one is no secret).
+    elif ossl pkey -inform DER -in "$f" -passin pass: -out "$T/key.pem" </dev/null 2>/dev/null; then KEY="$T/key.pem"
     else die "${src}: not a certificate, CSR, key, PKCS#7 or PKCS#12 file"
     fi
     (( NCERT > 0 )) || [[ -n "$CSR$KEY" ]] || (( KEY_ENC )) || die "${src}: no certificate, CSR or key found"

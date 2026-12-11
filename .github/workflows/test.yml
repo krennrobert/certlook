@@ -20,5 +20,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash --version | head -n1; ./test.sh
+      # With a terminal: a password prompt would hang; the time limit fails it.
+      - if: runner.os == 'Linux'
+        run: timeout 300 script -qec ./test.sh /dev/null
         env:
           CERTLOOK_OPENSSL: ${{ matrix.openssl }}
