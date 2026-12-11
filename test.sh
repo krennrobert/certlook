@@ -41,7 +41,8 @@ has "overview: root CA found"             "$out" "root CA"
 has "overview: chain in order"            "$out" "Chain: 2 > 3 > 1 (ends at a root CA)"
 
 # A bundle of CAs: no chain line; the column says who signed each.
-$O req -x509 -newkey rsa:2048 -nodes -keyout other-root.key -out other-root.pem -days 30 -subj "/CN=Other Root CA" 2>/dev/null
+$O req -x509 -newkey rsa:2048 -nodes -keyout other-root.key -out other-root.pem -days 30 -subj "/CN=Other Root CA" \
+    -addext "basicConstraints=critical,CA:TRUE" 2>/dev/null
 cat root.pem int.pem other-root.pem > bundle.pem
 out="$("$CT" bundle.pem 2>&1)"
 has "bundle: signed by column"            "$out" "Test Issuing CA .* 1$"

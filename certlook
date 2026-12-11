@@ -189,13 +189,14 @@ ext() {         # TEXTFILE NAME - the line after "X509v3 NAME:"
     awk -v n="X509v3 $2:" 'f { sub(/^[[:space:]]+/, ""); print; exit } index($0, n) { f = 1 }' "$1"
 }
 
-keyinfo() {     # TEXTFILE - "RSA 2048", "EC prime256v1", ...
-    local alg bits curve
-    alg="$(sed -n 's/^ *Public Key Algorithm: //p' "$1" | head -n 1)"
-    bits="$(sed -n 's/^.*Key: (\([0-9]*\) bit.*$/\1/p' "$1" | head -n 1)"
-    curve="$(sed -n 's/^ *NIST CURVE: //p' "$1" | head -n 1)"
-    [[ -n "$curve" ]] || curve="$(sed -n 's/^ *ASN1 OID: //p' "$1" | head -n 1)"
-    if [[ -z "$alg" ]]; then grep -q 'modulus' "$1" && alg=rsaEncryption; [[ -n "$curve" ]] && alg=id-ecPublicKey; fi
+# keyinfo PUBKEY.pem - "RSA 2048", "EC P-256", ...: from the ASN.1 of the
+# public key, which every openssl prints alike (their -text output differs).
+keyinfo() {
+    local objs alg curve bits
+    objs="$(ossl asn1parse -in "$1" 2>/dev/null | sed -n 's/^.*OBJECT *://p')"
+    alg="$(printf '%s\n' "$objs" | sed -n 1p)"; curve="$(printf '%s\n' "$objs" | sed -n 2p)"
+    bits="$(ossl pkey -pubin -in "$1" -noout -text 2>/dev/null | sed -n 's/^.*Key: *(\([0-9]*\) bit.*$/\1/p' | head -n 1)"
+    case "$curve" in prime256v1) curve=P-256 ;; secp384r1) curve=P-384 ;; secp521r1) curve=P-521 ;; esac
     case "$alg" in
         rsaEncryption)  echo "RSA ${bits}" ;;
         id-ecPublicKey) echo "EC ${curve:-${bits} bit}" ;;
@@ -211,10 +212,26 @@ kind() {
 }
 
 # signs J I - certificate J signed certificate I.
+# The signature is checked with openssl verify where it can check against
+# an intermediate CA (-partial_chain); LibreSSL cannot: there the issuer's
+# name and, when both are there, the key identifiers decide.
 signs() {
+    local a k
     [[ "$(subject "$1")" == "$(issuer "$2")" ]] || return 1
-    ossl verify -no_check_time -partial_chain -CAfile "$(cf "$1")" "$(cf "$2")" >/dev/null 2>&1 \
-        || ossl verify -partial_chain -CAfile "$(cf "$1")" "$(cf "$2")" >/dev/null 2>&1
+    if [[ -z "${PARTIAL:-}" ]]; then
+        PARTIAL=no; ossl verify -help 2>&1 | grep -q -- '-partial_chain' && PARTIAL=yes
+    fi
+    if [[ "$PARTIAL" == yes ]]; then
+        ossl verify -no_check_time -partial_chain -CAfile "$(cf "$1")" "$(cf "$2")" >/dev/null 2>&1 \
+            || ossl verify -partial_chain -CAfile "$(cf "$1")" "$(cf "$2")" >/dev/null 2>&1
+        return
+    fi
+    a="$(keyid "$2" "Authority Key Identifier")"; k="$(keyid "$1" "Subject Key Identifier")"
+    [[ -z "$a" || -z "$k" || "$a" == "$k" ]]
+}
+keyid() {       # N NAME - a key identifier extension, without "keyid:"
+    ossl x509 -in "$(cf "$1")" -noout -text > "$T/kid.txt" 2>/dev/null
+    ext "$T/kid.txt" "$2" | sed 's/^keyid://; s/[[:space:]]//g' | tr '[:lower:]' '[:upper:]'
 }
 
 PARENT=()       # PARENT[i]: the certificate in SOURCE that signed i, or 0
@@ -302,13 +319,13 @@ show_extras() {
     local m
     if [[ -n "$CSR" ]]; then
         ossl req -in "$CSR" -noout -text > "$T/csr.txt" 2>/dev/null
-        echo " CSR: $(ossl req -in "$CSR" -noout -subject -nameopt RFC2253 | sed 's/^subject= *//'), $(keyinfo "$T/csr.txt")"
+        echo " CSR: $(ossl req -in "$CSR" -noout -subject -nameopt RFC2253 | sed 's/^subject= *//'), $(ossl req -in "$CSR" -noout -pubkey > "$T/csr.pub" 2>/dev/null; keyinfo "$T/csr.pub")"
         m="$(ext "$T/csr.txt" "Subject Alternative Name")"; [[ -n "$m" ]] && echo "      ${m}"
     fi
     if [[ -n "$KEY" ]]; then
-        ossl pkey -in "$KEY" -noout -text > "$T/key.txt" 2>/dev/null
         m="$(key_matches "$KEY")"
-        echo " Private key (not shown): $(keyinfo "$T/key.txt"), $( [[ -n "$m" ]] && echo "belongs to certificate ${m// /, }" || echo "belongs to none of the certificates")$( [[ -n "$CSR" ]] && { [[ "$(csr_pub "$CSR")" == "$(key_pub "$KEY")" ]] && echo " and to the CSR" || echo "; not to the CSR"; })"
+        ossl pkey -in "$KEY" -pubout -out "$T/key.pub" 2>/dev/null
+        echo " Private key (not shown): $(keyinfo "$T/key.pub"), $( [[ -n "$m" ]] && echo "belongs to certificate ${m// /, }" || echo "belongs to none of the certificates")$( [[ -n "$CSR" ]] && { [[ "$(csr_pub "$CSR")" == "$(key_pub "$KEY")" ]] && echo " and to the CSR" || echo "; not to the CSR"; })"
     fi
     (( KEY_ENC )) && echo " Private key (not shown): encrypted"
     return 0
@@ -327,7 +344,8 @@ show_one() {    # N
     row Type "$(kind "$i")"
     row Valid "${sd} to ${ed} (${state})"
     m="$(ext "$t" "Subject Alternative Name")"; [[ -n "$m" ]] && row Names "$m"
-    row Key "$(keyinfo "$t")"
+    ossl x509 -in "$(cf "$i")" -noout -pubkey > "$T/cert.pub"
+    row Key "$(keyinfo "$T/cert.pub")"
     row Signature "$(sed -n 's/^ *Signature Algorithm: //p' "$t" | head -n 1)"
     m="$(ext "$t" "Key Usage")"; [[ -n "$m" ]] && row "Key usage" "$m"
     m="$(ext "$t" "Extended Key Usage")"; [[ -n "$m" ]] && row "Ext. usage" "$m"
