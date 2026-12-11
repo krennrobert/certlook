@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# test.sh - tests of cert-tool with a chain made here: ./test.sh
+# test.sh - tests of certlook with a chain made here: ./test.sh
 # Needs only openssl. Runs on Linux, macOS and Git Bash on Windows.
 
-CT="$(cd "$(dirname "$0")" && pwd)/cert-tool"
-O="${CERT_TOOL_OPENSSL:-openssl}"
+CT="$(cd "$(dirname "$0")" && pwd)/certlook"
+O="${CERTLOOK_OPENSSL:-openssl}"
 # Git Bash turns "/O=Test/CN=..." into a Windows path: not these.
 export MSYS2_ARG_CONV_EXCL="/O=;/CN="
-D="$(mktemp -d "${TMPDIR:-/tmp}/cert-tool-test.XXXXXX")"; trap 'rm -rf "$D"' EXIT
+D="$(mktemp -d "${TMPDIR:-/tmp}/certlook-test.XXXXXX")"; trap 'rm -rf "$D"' EXIT
 cd "$D" || exit 1
 pass=0 fail=0
 ok()  { echo "ok    $1"; pass=$((pass + 1)); }

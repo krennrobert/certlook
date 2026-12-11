@@ -21,4 +21,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: bash --version | head -n1; ./test.sh
         env:
-          CERT_TOOL_OPENSSL: ${{ matrix.openssl }}
+          CERTLOOK_OPENSSL: ${{ matrix.openssl }}

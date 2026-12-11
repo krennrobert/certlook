@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# cert-tool - show certificates, and save them in another format.
+# certlook - show certificates, and save them in another format.
 # Needs bash (3.2 or later) and openssl. Linux, macOS, Git Bash on Windows.
-# https://github.com/krennrobert/cert-tool
+# MIT License, see LICENSE. https://github.com/krennrobert/certlook
 
 VERSION=0.1.0
 
 usage() {
     cat <<'EOF'
-cert-tool - show certificates, and save them in another format
+certlook - show certificates, and save them in another format
 
-  cert-tool [show] SOURCE [N|all] [--text | --pem]
+  certlook [show] SOURCE [N|all] [--text | --pem]
       SOURCE: a file (PEM, DER, PKCS#7, PKCS#12, CSR, key), - for stdin,
       or HOST:PORT (what a TLS server presents, with its chain).
       Without N: one line per certificate and how they chain.
       N: the details of certificate N (all: of each one).
       --text: everything openssl knows. --pem: the certificates as PEM.
 
-  cert-tool save SOURCE OUT [-n N[,N...]] [--no-root] [--key FILE]
+  certlook save SOURCE OUT [-n N[,N...]] [--no-root] [--key FILE]
                  [-f FORMAT] [--legacy] [--force]
       The format follows OUT's extension, or -f:
         .pem .crt  PEM, the chain from the certificate to its root
@@ -27,7 +27,7 @@ cert-tool - show certificates, and save them in another format
         .key       the private key alone, unencrypted
       -n: only these certificates. --no-root: leave out the root CA.
 
-  cert-tool split SOURCE [DIR]
+  certlook split SOURCE [DIR]
       One PEM file per certificate, named after its CN.
 
   --pass-file FILE  the PKCS#12 password from the first line of FILE
@@ -36,23 +36,23 @@ cert-tool - show certificates, and save them in another format
 EOF
 }
 
-die()  { echo "cert-tool: $*" >&2; exit 1; }
-note() { echo "cert-tool: $*" >&2; }
+die()  { echo "certlook: $*" >&2; exit 1; }
+note() { echo "certlook: $*" >&2; }
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
-# openssl: CERT_TOOL_OPENSSL, else Homebrew's openssl@3 (macOS ships
+# openssl: CERTLOOK_OPENSSL, else Homebrew's openssl@3 (macOS ships
 # LibreSSL), else the one on the PATH.
-OPENSSL="${CERT_TOOL_OPENSSL:-}"
+OPENSSL="${CERTLOOK_OPENSSL:-}"
 if [[ -z "$OPENSSL" ]]; then
     for o in /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl openssl; do
         command -v "$o" >/dev/null 2>&1 && { OPENSSL="$o"; break; }
     done
 fi
-[[ -n "$OPENSSL" ]] || die "openssl not found (set CERT_TOOL_OPENSSL)"
+[[ -n "$OPENSSL" ]] || die "openssl not found (set CERTLOOK_OPENSSL)"
 ossl() { "$OPENSSL" "$@"; }
 
 umask 077
-T="$(mktemp -d "${TMPDIR:-/tmp}/cert-tool.XXXXXX")" || die "cannot make a temporary directory"
+T="$(mktemp -d "${TMPDIR:-/tmp}/certlook.XXXXXX")" || die "cannot make a temporary directory"
 trap 'rm -rf "$T"' EXIT
 
 PASS_FILE=""
@@ -290,7 +290,7 @@ show_overview() {
         echo
     fi
     show_extras
-    (( NCERT > 0 )) && echo " Details: cert-tool show SOURCE N    Everything: cert-tool show SOURCE N --text"
+    (( NCERT > 0 )) && echo " Details: certlook show SOURCE N    Everything: certlook show SOURCE N --text"
     return 0
 }
 
@@ -389,7 +389,7 @@ cmd_save() {
         esac
         shift
     done
-    [[ -n "$src" && -n "$out" ]] || die "save needs SOURCE and OUT (cert-tool -h)"
+    [[ -n "$src" && -n "$out" ]] || die "save needs SOURCE and OUT (certlook -h)"
     if [[ -z "$fmt" ]]; then
         case "$(lower "$out")" in
             *.pem|*.crt) fmt=pem ;;  *.cer|*.der) fmt=der ;;  *.p7b|*.p7c) fmt=p7b ;;
@@ -476,7 +476,7 @@ cmd_split() {
 
 case "${1:-}" in
     ""|-h|--help) usage; [[ -n "${1:-}" ]] ;;
-    -V|--version) echo "cert-tool ${VERSION} ($("$OPENSSL" version))" ;;
+    -V|--version) echo "certlook ${VERSION} ($("$OPENSSL" version))" ;;
     show)  shift; cmd_show "$@" ;;
     save)  shift; cmd_save "$@" ;;
     split) shift; cmd_split "$@" ;;
