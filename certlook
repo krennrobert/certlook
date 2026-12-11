@@ -27,8 +27,9 @@ certlook - show certificates, and save them in another format
         .key       the private key alone, unencrypted
       -n: only these certificates. --no-root: leave out the root CA.
 
-  certlook split SOURCE [DIR]
+  certlook split SOURCE [DIR] [-u]
       One PEM file per certificate, named after its CN.
+      -u: underscores for the spaces in the names (Telia_Root_CA_v2.pem).
 
   --pass-file FILE  the PKCS#12 password from the first line of FILE
                     (otherwise it is asked for; never on the command line)
@@ -478,10 +479,11 @@ cmd_save() {
 }
 
 cmd_split() {
-    local src="" dir="." i name f
+    local src="" dir="." i name f under=0 sep=" "
     while (( $# > 0 )); do
         case "$1" in
             --pass-file) PASS_FILE="${2:-}"; shift ;;
+            -u|--underscores) under=1 sep="_" ;;
             -?*) die "split: unknown option $1" ;;
             *) if [[ -z "$src" ]]; then src="$1"; else dir="$1"; fi ;;
         esac
@@ -493,11 +495,12 @@ cmd_split() {
     (( NCERT > 0 )) || die "no certificate in ${src}"
     for (( i = 1; i <= NCERT; i++ )); do
         name="$(dn_cn "$(subject "$i")" | tr '/\\:*?"<>|' '_________')"
+        (( under )) && name="$(printf '%s' "$name" | tr ' ' '_')"
         f="${dir}/${name}.pem"
         if [[ -e "$f" ]]; then
             [[ "$(ossl x509 -in "$f" -noout -fingerprint -sha256 2>/dev/null)" == "$(ossl x509 -in "$(cf "$i")" -noout -fingerprint -sha256)" ]] \
                 && { note "${f}: the same certificate is there already"; continue; }
-            f="${dir}/${name} ($(fp "$i" sha256 | tr -d ':' | cut -c1-8)).pem"
+            f="${dir}/${name}${sep}$(fp "$i" sha256 | tr -d ':' | cut -c1-8).pem"
         fi
         cp "$(cf "$i")" "$f" && echo "$f"
     done

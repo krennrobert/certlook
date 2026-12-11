@@ -23,6 +23,7 @@ certlook \- show certificates, and save them in another format
 .B certlook split
 .I source
 .RI [ dir ]
+.RB [ \-u ]
 .br
 .B certlook
 .RB \-h " | " \-V
@@ -139,6 +140,10 @@ One PEM file per certificate in
 .IR "Telia Root CA v2.pem" .
 A certificate already there is left as it is; another one with the same
 name gets the start of its fingerprint added.
+.TP
+.BR \-u ", " \-\-underscores
+split: underscores for the spaces in the file names, for example
+.IR Telia_Root_CA_v2.pem .
 .SH OPTIONS
 .TP
 .BI \-n " n\fR[\fP,n\fR...]\fP"

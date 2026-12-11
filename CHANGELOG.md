@@ -2,6 +2,9 @@
 
 ## [0.1.1] - 2026-12-11
 
+**Added:** `split -u` names the files with underscores for the spaces
+(`Telia_Root_CA_v2.pem`).
+
 **Fixed:** a PKCS#12 file without its .pfx or .p12 extension made openssl
 ask for a pass phrase while certlook was still finding out what the file
 is. certlook now checks for PKCS#12 first, and its probes never ask.

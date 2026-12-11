@@ -105,6 +105,8 @@ has "save: no overwrite"                  "$out" "exists"
 "$CT" split mixed.pem parts >/dev/null 2>&1
 has "split: named by CN"                  "$(ls parts)" "Test Issuing CA.pem"
 has "split: three files"                  "$(ls parts | wc -l | tr -d ' ')" "3"
+"$CT" split mixed.pem parts-u -u >/dev/null 2>&1
+has "split -u: underscores"               "$(ls parts-u)" "Test_Issuing_CA.pem"
 
 $O x509 -in int.pem -outform DER -out int.der
 has "DER input"                           "$("$CT" int.der 2>&1)" "intermediate"
