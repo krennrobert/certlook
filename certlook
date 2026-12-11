@@ -199,7 +199,11 @@ keyinfo() {
     case "$curve" in prime256v1) curve=P-256 ;; secp384r1) curve=P-384 ;; secp521r1) curve=P-521 ;; esac
     case "$alg" in
         rsaEncryption)  echo "RSA ${bits}" ;;
-        id-ecPublicKey) echo "EC ${curve:-${bits} bit}" ;;
+        id-ecPublicKey)
+            case "$curve" in
+                ""|prime-field|characteristic-two-field) echo "EC ${bits} bit${curve:+ (explicit curve parameters)}" ;;
+                *) echo "EC ${curve}" ;;
+            esac ;;
         *)              echo "${alg:-?}${bits:+ ${bits}}" ;;
     esac
 }

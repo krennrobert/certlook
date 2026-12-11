@@ -28,7 +28,9 @@ $O req -x509 -newkey rsa:2048 -nodes -keyout root.key -out root.pem -days 3650 -
     -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
 $O req -newkey rsa:2048 -nodes -keyout int.key -out int.csr -subj "/O=Test/CN=Test Issuing CA" 2>/dev/null
 $O x509 -req -in int.csr -CA root.pem -CAkey root.key -CAcreateserial -out int.pem -days 1825 -extfile ext.cnf -extensions ca 2>/dev/null
-$O req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout server.key -out server.csr -subj "/CN=server.example.com" 2>/dev/null
+# A named curve (P-256) with OpenSSL and LibreSSL alike.
+$O ecparam -name prime256v1 -genkey -noout -out server.key 2>/dev/null
+$O req -new -key server.key -out server.csr -subj "/CN=server.example.com" 2>/dev/null
 $O x509 -req -in server.csr -CA int.pem -CAkey int.key -CAcreateserial -out server.pem -days 397 -extfile ext.cnf -extensions leaf 2>/dev/null
 [[ -s server.pem ]] || { echo "could not make the test certificates"; exit 1; }
 # Out of order, with the key: as people get them.
@@ -106,6 +108,11 @@ has "split: three files"                  "$(ls parts | wc -l | tr -d ' ')" "3"
 
 $O x509 -in int.pem -outform DER -out int.der
 has "DER input"                           "$("$CT" int.der 2>&1)" "intermediate"
+
+# An EC key with explicit curve parameters (LibreSSL's "req -newkey ec").
+$O ecparam -name prime256v1 -param_enc explicit -genkey -noout -out explicit.key 2>/dev/null
+$O req -new -x509 -key explicit.key -out explicit.pem -days 30 -subj "/CN=explicit" 2>/dev/null
+has "EC key with explicit parameters"     "$("$CT" show explicit.pem 1 2>&1)" "EC 256 bit (explicit curve parameters)"
 
 head -c 300 /dev/urandom > random.bin
 out="$("$CT" random.bin 2>&1)"
