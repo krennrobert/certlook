@@ -243,8 +243,12 @@ One certificate of a chain as DER, and a CA bundle as one file per CA:
 .B certlook split ca\-bundle.pem cas/
 .RE
 .SH NOTES
-Runs with bash 3.2 or later: on Linux, on macOS (also with the system's
-LibreSSL; OpenSSL 3 from Homebrew is preferred) and in Git Bash on Windows.
+Runs with bash 3.2 or later: on Linux, on macOS and in Git Bash on Windows.
+.PP
+On macOS, OpenSSL 3 from Homebrew is preferred. The system's LibreSSL works
+too, but cannot check a signature against an intermediate CA: there, which
+certificate signed which is decided by the issuer's name and, when both
+certificates have them, the key identifiers.
 .SH SEE ALSO
 .BR openssl (1),
 .BR openssl\-x509 (1),
