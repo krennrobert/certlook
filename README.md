@@ -13,8 +13,7 @@ certlook save server.pfx server.key    # ... and its private key
 certlook save server.crt server.pfx --key server.key
 certlook save chain.pem leaf.cer -n 1  # one certificate as DER
 certlook split ca-bundle.pem cas/      # one file per certificate, named by CN
-certlook split ca-bundle.pem cas/ -u   # ... with _ for the spaces
-certlook show ca-bundle.pem --pem | certlook split - cas/  
+certlook split ca-bundle.pem cas/ -u   # ... with _ for the spaces  
 ```
 
 `certlook -h` lists everything; `man certlook` explains it.
