@@ -40,6 +40,13 @@ has "overview: three certificates"        "$out" "server.example.com"
 has "overview: root CA found"             "$out" "root CA"
 has "overview: chain in order"            "$out" "Chain: 2 > 3 > 1 (ends at a root CA)"
 
+# A bundle of CAs: no chain line; the column says who signed each.
+$O req -x509 -newkey rsa:2048 -nodes -keyout other-root.key -out other-root.pem -days 30 -subj "/CN=Other Root CA" 2>/dev/null
+cat root.pem int.pem other-root.pem > bundle.pem
+out="$("$CT" bundle.pem 2>&1)"
+has "bundle: signed by column"            "$out" "Test Issuing CA .* 1$"
+if printf '%s' "$out" | grep -q "Chain:"; then bad "bundle: no chain line" "$out"; else ok "bundle: no chain line"; fi
+
 out="$("$CT" show mixed.pem 2 2>&1)"
 has "details: names"                      "$out" "DNS:server.example.com, DNS:www.example.com"
 has "details: EC key"                     "$out" "EC P-256"
@@ -50,7 +57,7 @@ out="$("$CT" show mixed.pem 1 --text 2>&1)"
 has "--text: openssl's text"              "$out" "Public-Key: (2048 bit)"
 
 out="$(cat server.pem | "$CT" show - 2>&1)"
-has "stdin"                               "$out" "issuer of 1 is not here: Test Issuing CA"
+has "stdin: its issuer not here"          "$out" "Test Issuing CA              not here"
 
 cat server.pem server.key > withkey.pem
 out="$("$CT" withkey.pem 2>&1)"

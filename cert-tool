@@ -270,19 +270,24 @@ key_matches() { # KEYFILE - the numbers of the certificates it belongs to
 row() { printf '  %-12s %s\n' "$1:" "$2"; }
 
 show_overview() {
-    local i e d now days cn
+    local i e d now days cn is up c
     now="$(date -u +%s)"
     if (( NCERT > 0 )); then
-        printf ' %2s  %-12s %-10s %6s  %-34s %s\n' "#" Type Expires Days Subject Issuer
+        printf ' %2s  %-12s %-10s %6s  %-34s %-28s %s\n' "#" Type Expires Days Subject Issuer "Signed by"
         for (( i = 1; i <= NCERT; i++ )); do
             read -r e d <<< "$(date_of enddate "$i")"
             days=$(( (e - now) / 86400 )); (( e <= now )) && days="EXPIRED"
             cn="$(dn_cn "$(subject "$i")")"; (( ${#cn} > 34 )) && cn="${cn:0:33}~"
-            printf ' %2d  %-12s %-10s %6s  %-34s %s\n' "$i" "$(kind "$i")" "$d" "$days" "$cn" \
-                "$(is_root "$i" && echo "(itself)" || dn_cn "$(issuer "$i")")"
+            is="$(dn_cn "$(issuer "$i")")"; (( ${#is} > 28 )) && is="${is:0:27}~"
+            if is_root "$i"; then up="itself"
+            elif (( PARENT[i] > 0 )); then up="${PARENT[i]}"
+            else up="not here"; fi
+            printf ' %2d  %-12s %-10s %6s  %-34s %-28s %s\n' "$i" "$(kind "$i")" "$d" "$days" "$cn" "$is" "$up"
         done
+        # One chain: say where it starts and ends (a bundle of CAs: nothing).
+        c="$(chains)"
+        if (( NCERT > 1 )) && [[ "$c" != *$'\n'* ]]; then echo; echo " Chain: ${c}"; fi
         echo
-        chains | sed 's/^/ Chain: /'
     fi
     show_extras
     (( NCERT > 0 )) && echo " Details: cert-tool show SOURCE N    Everything: cert-tool show SOURCE N --text"
