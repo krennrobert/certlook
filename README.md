@@ -64,6 +64,19 @@ first with `sudo mkdir -p /usr/local/share/man/man1`.)
 It makes a test chain with openssl and checks every command. The GitHub
 workflow runs it on Linux, macOS (OpenSSL 3 and LibreSSL) and Windows.
 
+## Release
+
+Set `VERSION` in `certlook` and the version in `certlook.1`, add a section
+to `CHANGELOG.md`, then tag and publish a release on GitHub:
+
+```
+git tag -a v0.1.0 -m "certlook 0.1.0" && git push origin v0.1.0
+```
+
+Publishing it starts the `release` workflow: it checks that the tag
+matches `VERSION`, runs the tests and attaches `certlook` and `certlook.1`
+to the release.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

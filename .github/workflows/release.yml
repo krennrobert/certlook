@@ -1,0 +1,25 @@
+name: release
+# When a release is published: check that the tag matches the script's
+# version, run the tests, and attach certlook and certlook.1 to the release.
+on:
+  release:
+    types: [published]
+permissions:
+  contents: write
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: The tag matches VERSION in the script
+        run: |
+          v="$(sed -n 's/^VERSION=//p' certlook)"
+          [ "v${v}" = "${{ github.event.release.tag_name }}" ] \
+            || { echo "tag ${{ github.event.release.tag_name }}, but certlook says VERSION=${v}"; exit 1; }
+      - run: ./test.sh
+      - name: Attach certlook and certlook.1
+        run: gh release upload "${{ github.event.release.tag_name }}" certlook certlook.1 --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
