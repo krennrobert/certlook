@@ -1,0 +1,24 @@
+# Changelog
+
+## [0.1.0] - 2026-12-11
+
+The first release of certlook: show certificates, and save them in another format, without remembering openssl's options. One bash script.
+
+**Show**
+- `certlook FILE` or `certlook HOST:PORT`: one line per certificate, with type, expiry, days left, subject, issuer and which certificate signed it; the chain when the source is one.
+- `certlook show SOURCE N`: the details of certificate N; `--text` everything openssl knows; `--pem` the certificates as PEM.
+- Reads PEM (certificates, CSR and key in any order), DER, PKCS#7, PKCS#12, a TLS server, or stdin. Private keys are never shown, only which certificate they belong to.
+
+**Save**, in the format of the file's extension: `.pem`/`.crt` (the chain in order, `--no-root`), `.cer`/`.der` (one certificate), `.p7b`, `.pfx`/`.p12` (with the key; `--legacy` for older Windows), `.key`.
+
+**Split** a bundle into one PEM file per certificate, named after its CN.
+
+**Runs on** Linux, macOS (bash 3.2; Homebrew OpenSSL 3 or the system's LibreSSL) and Windows in Git Bash. Tested on all of them.
+
+**Install:** download `certlook` and `certlook.1` from the release, then
+```
+sudo install -m 755 certlook /usr/local/bin/
+sudo install -m 644 certlook.1 /usr/local/share/man/man1/
+```
+
+MIT License.
