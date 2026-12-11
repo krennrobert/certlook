@@ -70,8 +70,10 @@ without installing.
 ./test.sh
 ```
 
-It makes a test chain with openssl and checks every command. The GitHub
-workflow runs it on Linux, macOS (OpenSSL 3 and LibreSSL) and Windows.
+It makes a test chain with openssl and checks every command. GitHub runs
+it on Linux and Windows for every push; the `test-macos` workflow (OpenSSL 3
+and LibreSSL) is started by hand under Actions, as macOS runners can queue
+for a long time.
 
 ## Release
 

@@ -1,0 +1,25 @@
+name: test-macos
+# Started by hand: Actions, test-macos, Run workflow. macOS runners can
+# queue for a long time; the time limit ends the wait.
+on: workflow_dispatch
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Homebrew OpenSSL 3    # certlook prefers it when installed
+            openssl: ""
+          - name: system LibreSSL
+            openssl: /usr/bin/openssl
+    name: macOS, bash 3.2, ${{ matrix.name }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CERTLOOK_OPENSSL: ${{ matrix.openssl }}
+    defaults:
+      run:
+        shell: /bin/bash {0}
+    steps:
+      - uses: actions/checkout@v4
+      - run: /bin/bash --version | head -n1; ./certlook -V; ./test.sh
