@@ -106,6 +106,12 @@ has "split: three files"                  "$(ls parts | wc -l | tr -d ' ')" "3"
 $O x509 -in int.pem -outform DER -out int.der
 has "DER input"                           "$("$CT" int.der 2>&1)" "intermediate"
 
+head -c 300 /dev/urandom > random.bin
+out="$("$CT" random.bin 2>&1)"
+has "unknown binary: an error, no password asked" "$out" "not a certificate, CSR, key"
+cp server.pfx noext.bin
+has "PKCS#12 found without its extension"  "$("$CT" noext.bin --pass-file pw 2>&1)" "belongs to certificate 1"
+
 out="$("$CT" nosuchfile 2>&1)"; rc=$?
 has "missing file: an error"              "$out$rc" "no such file"
 

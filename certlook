@@ -77,11 +77,14 @@ ask_pass() {    # PROMPT [twice]
     printf '%s' "$p"
 }
 
-add_cert() {    # FILE (one certificate, any form openssl reads)
+add_cert() {    # FILE [DER] - one certificate (PEM, or DER: LibreSSL needs told)
     local out
     NCERT=$((NCERT + 1)); out="$(printf '%s/c-%03d.pem' "$T" "$NCERT")"
-    ossl x509 -in "$1" -out "$out" 2>/dev/null || { NCERT=$((NCERT - 1)); return 1; }
+    ossl x509 ${2:+-inform "$2"} -in "$1" -out "$out" 2>/dev/null || { NCERT=$((NCERT - 1)); return 1; }
 }
+
+# is_p12 FILE - a PKCS#12 file: a DER SEQUENCE starting with version 3.
+is_p12() { ossl asn1parse -inform DER -in "$1" 2>/dev/null | sed -n 2p | grep -q 'INTEGER *:03'; }
 
 # read_pem FILE - every PEM block: certificates, PKCS#7, a CSR, a key.
 read_pem() {
@@ -148,11 +151,12 @@ load() {        # SOURCE
     [[ -r "$f" ]] || die "${src}: cannot read it"
     case "$(lower "$src")" in *.pfx|*.p12) read_p12 "$f"; return ;; esac
     if grep -q -- '-----BEGIN ' "$f" 2>/dev/null; then read_pem "$f"
-    elif add_cert "$f"; then :
+    elif add_cert "$f" DER; then :
     elif ossl pkcs7 -inform DER -in "$f" -print_certs -out "$T/p7.pem" 2>/dev/null; then read_pem "$T/p7.pem"
     elif ossl req -inform DER -in "$f" -out "$T/csr.pem" 2>/dev/null; then CSR="$T/csr.pem"
     elif ossl pkey -inform DER -in "$f" -out "$T/key.pem" 2>/dev/null; then KEY="$T/key.pem"
-    else read_p12 "$f"
+    elif is_p12 "$f"; then read_p12 "$f"
+    else die "${src}: not a certificate, CSR, key, PKCS#7 or PKCS#12 file"
     fi
     (( NCERT > 0 )) || [[ -n "$CSR$KEY" ]] || (( KEY_ENC )) || die "${src}: no certificate, CSR or key found"
 }
