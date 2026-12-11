@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# test.sh - tests of cert-tool with a chain made here: ./test.sh
+# Needs only openssl. Runs on Linux, macOS and Git Bash on Windows.
+
+CT="$(cd "$(dirname "$0")" && pwd)/cert-tool"
+O="${CERT_TOOL_OPENSSL:-openssl}"
+D="$(mktemp -d "${TMPDIR:-/tmp}/cert-tool-test.XXXXXX")"; trap 'rm -rf "$D"' EXIT
+cd "$D" || exit 1
+pass=0 fail=0
+ok()  { echo "ok    $1"; pass=$((pass + 1)); }
+bad() { echo "FAIL  $1"; [[ -n "${2:-}" ]] && printf '%s\n' "$2" | sed 's/^/      /'; fail=$((fail + 1)); }
+has() { if printf '%s' "$2" | grep -q -- "$3"; then ok "$1"; else bad "$1" "$2"; fi; }
+
+# A root, an intermediate and a server certificate.
+cat > ext.cnf <<'EOF'
+[ca]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign
+[leaf]
+basicConstraints = CA:FALSE
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth, clientAuth
+subjectAltName = DNS:server.example.com, DNS:www.example.com
+EOF
+$O req -x509 -newkey rsa:2048 -nodes -keyout root.key -out root.pem -days 3650 -subj "/O=Test/CN=Test Root CA" \
+    -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
+$O req -newkey rsa:2048 -nodes -keyout int.key -out int.csr -subj "/O=Test/CN=Test Issuing CA" 2>/dev/null
+$O x509 -req -in int.csr -CA root.pem -CAkey root.key -CAcreateserial -out int.pem -days 1825 -extfile ext.cnf -extensions ca 2>/dev/null
+$O req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout server.key -out server.csr -subj "/CN=server.example.com" 2>/dev/null
+$O x509 -req -in server.csr -CA int.pem -CAkey int.key -CAcreateserial -out server.pem -days 397 -extfile ext.cnf -extensions leaf 2>/dev/null
+[[ -s server.pem ]] || { echo "could not make the test certificates"; exit 1; }
+# Out of order, with the key: as people get them.
+cat root.pem server.pem int.pem > mixed.pem
+printf 'secret\n' > pw
+
+out="$("$CT" mixed.pem 2>&1)"
+has "overview: three certificates"        "$out" "server.example.com"
+has "overview: root CA found"             "$out" "root CA"
+has "overview: chain in order"            "$out" "Chain: 2 > 3 > 1 (ends at a root CA)"
+
+out="$("$CT" show mixed.pem 2 2>&1)"
+has "details: names"                      "$out" "DNS:server.example.com, DNS:www.example.com"
+has "details: EC key"                     "$out" "EC P-256"
+has "details: both usages"                "$out" "TLS Web Server Authentication, TLS Web Client Authentication"
+has "details: signed by the intermediate" "$out" "certificate 3 (Test Issuing CA)"
+
+out="$("$CT" show mixed.pem 1 --text 2>&1)"
+has "--text: openssl's text"              "$out" "Public-Key: (2048 bit)"
+
+out="$(cat server.pem | "$CT" show - 2>&1)"
+has "stdin"                               "$out" "issuer of 1 is not here: Test Issuing CA"
+
+cat server.pem server.key > withkey.pem
+out="$("$CT" withkey.pem 2>&1)"
+has "key: belongs to the certificate"     "$out" "belongs to certificate 1"
+out="$("$CT" server.csr 2>&1)"
+has "CSR"                                 "$out" "CSR: CN=server.example.com"
+
+"$CT" save mixed.pem chain.pem 2>/dev/null
+first="$($O x509 -in chain.pem -noout -subject 2>/dev/null)"
+has "save .pem: the server first"         "$first" "server.example.com"
+has "save .pem: three in it"              "$(grep -c 'BEGIN CERT' chain.pem)" "3"
+
+"$CT" save mixed.pem noroot.pem --no-root 2>/dev/null
+has "save --no-root: two left"            "$(grep -c 'BEGIN CERT' noroot.pem)" "2"
+
+out="$("$CT" save mixed.pem one.cer 2>&1)"
+has "save .cer: refuses three"            "$out" "DER holds one certificate"
+"$CT" save mixed.pem one.cer -n 2 2>/dev/null
+has "save .cer -n 2: DER"                 "$($O x509 -inform DER -in one.cer -noout -subject 2>&1)" "server.example.com"
+
+"$CT" save mixed.pem chain.p7b 2>/dev/null
+has "save .p7b: read back"                "$("$CT" chain.p7b 2>&1)" "Chain: 1 > 2 > 3"
+
+"$CT" save mixed.pem server.pfx --key server.key --pass-file pw 2>/dev/null
+has "save .pfx: written"                  "$(ls server.pfx 2>&1)" "server.pfx"
+out="$("$CT" server.pfx --pass-file pw 2>&1)"
+has "read .pfx: the whole chain"          "$out" "Chain: 1 > 2 > 3 (ends at a root CA)"
+has "read .pfx: the key belongs"          "$out" "belongs to certificate 1"
+
+"$CT" save server.pfx legacy.p12 --legacy --pass-file pw 2>/dev/null
+has "save --legacy: readable"             "$("$CT" legacy.p12 --pass-file pw 2>&1)" "server.example.com"
+
+"$CT" save server.pfx out.key --pass-file pw 2>/dev/null
+has "save .key: from the pfx"             "$($O pkey -in out.key -noout -text 2>&1 | head -n1)" "Private-Key"
+$O genpkey -algorithm RSA -out other.key 2>/dev/null
+out="$("$CT" save mixed.pem x.pfx --key other.key --pass-file pw 2>&1)"
+has "save .pfx: a key of no certificate"  "$out" "belongs to none"
+
+out="$("$CT" save mixed.pem chain.pem 2>&1)"
+has "save: no overwrite"                  "$out" "exists"
+
+"$CT" split mixed.pem parts >/dev/null 2>&1
+has "split: named by CN"                  "$(ls parts)" "Test Issuing CA.pem"
+has "split: three files"                  "$(ls parts | wc -l | tr -d ' ')" "3"
+
+$O x509 -in int.pem -outform DER -out int.der
+has "DER input"                           "$("$CT" int.der 2>&1)" "intermediate"
+
+out="$("$CT" nosuchfile 2>&1)"; rc=$?
+has "missing file: an error"              "$out$rc" "no such file"
+
+echo; echo "${pass} passed, ${fail} failed ($("$CT" -V))"
+(( fail == 0 ))

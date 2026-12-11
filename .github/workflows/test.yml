@@ -1,0 +1,24 @@
+name: test
+on: [push, pull_request]
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+          - os: macos-latest            # bash 3.2, Homebrew openssl@3
+            shell: /bin/bash {0}
+          - os: macos-latest            # bash 3.2, the system's LibreSSL
+            shell: /bin/bash {0}
+            openssl: /usr/bin/openssl
+          - os: windows-latest          # Git Bash
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: ${{ matrix.shell || 'bash' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash --version | head -n1; ./test.sh
+        env:
+          CERT_TOOL_OPENSSL: ${{ matrix.openssl }}

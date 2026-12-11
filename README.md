@@ -1,0 +1,60 @@
+# cert-tool
+
+Show certificates, and save them in another format, without remembering
+openssl's options. One bash script; needs bash and openssl.
+
+```
+cert-tool server.pfx                    # what is in it, and how it chains
+cert-tool show chain.pem 2              # the details of certificate 2
+cert-tool show chain.pem 2 --text       # everything openssl knows
+cert-tool cms01.example.com:443         # what a TLS server presents
+cert-tool save server.pfx server.crt    # PKCS#12 to PEM (the chain)
+cert-tool save server.pfx server.key    # ... and its private key
+cert-tool save server.crt server.pfx --key server.key
+cert-tool save chain.pem leaf.cer -n 1  # one certificate as DER
+cert-tool split ca-bundle.pem cas/      # one file per certificate, named by CN
+```
+
+`cert-tool -h` lists everything.
+
+**Reads:** PEM (any number of certificates, a CSR, a private key, in any
+order), DER, PKCS#7 (.p7b), PKCS#12 (.pfx/.p12), a TLS server (HOST:PORT or
+an https:// URL), and `-` for stdin.
+
+**Writes**, by the extension of the file:
+
+| Extension | Format |
+|---|---|
+| `.pem` `.crt` | PEM: the certificates in chain order, from the certificate to its root (`--no-root` leaves the root out) |
+| `.cer` `.der` | DER: one certificate (`-n N`) |
+| `.p7b` `.p7c` | PKCS#7 |
+| `.pfx` `.p12` | PKCS#12: the certificate the key belongs to, its chain and the key; `--legacy` for older Windows and appliances (3DES, SHA-1) |
+| `.key` | the private key alone, unencrypted, readable only by you |
+
+**Private keys** are never shown, only their type and which certificate (or
+CSR) they belong to. **Passwords** of PKCS#12 files are asked for, or read
+from a file with `--pass-file FILE`; never on the command line.
+
+## Install
+
+Copy `cert-tool` to a directory on your PATH:
+
+```
+sudo install -m 755 cert-tool /usr/local/bin/
+```
+
+- **Linux:** bash and openssl are there.
+- **macOS:** works with the system's bash 3.2. The system's openssl is
+  LibreSSL; with `brew install openssl@3` cert-tool uses that one.
+- **Windows:** in Git Bash (Git for Windows brings bash and openssl).
+
+`CERT_TOOL_OPENSSL=/path/to/openssl` chooses the openssl.
+
+## Test
+
+```
+./test.sh
+```
+
+It makes a test chain with openssl and checks every command. The GitHub
+workflow runs it on Linux, macOS (OpenSSL 3 and LibreSSL) and Windows.

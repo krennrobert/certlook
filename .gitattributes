@@ -1,0 +1,2 @@
+# bash scripts must keep LF line ends, also on Windows checkouts.
+* text=auto eol=lf

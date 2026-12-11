@@ -1,0 +1,479 @@
+#!/usr/bin/env bash
+# cert-tool - show certificates, and save them in another format.
+# Needs bash (3.2 or later) and openssl. Linux, macOS, Git Bash on Windows.
+# https://github.com/krennrobert/cert-tool
+
+VERSION=0.1.0
+
+usage() {
+    cat <<'EOF'
+cert-tool - show certificates, and save them in another format
+
+  cert-tool [show] SOURCE [N|all] [--text | --pem]
+      SOURCE: a file (PEM, DER, PKCS#7, PKCS#12, CSR, key), - for stdin,
+      or HOST:PORT (what a TLS server presents, with its chain).
+      Without N: one line per certificate and how they chain.
+      N: the details of certificate N (all: of each one).
+      --text: everything openssl knows. --pem: the certificates as PEM.
+
+  cert-tool save SOURCE OUT [-n N[,N...]] [--no-root] [--key FILE]
+                 [-f FORMAT] [--legacy] [--force]
+      The format follows OUT's extension, or -f:
+        .pem .crt  PEM, the chain from the certificate to its root
+        .cer .der  DER, one certificate (choose it with -n)
+        .p7b .p7c  PKCS#7
+        .pfx .p12  PKCS#12 with the private key (from SOURCE or --key);
+                   --legacy: 3DES/SHA-1, for older Windows and appliances
+        .key       the private key alone, unencrypted
+      -n: only these certificates. --no-root: leave out the root CA.
+
+  cert-tool split SOURCE [DIR]
+      One PEM file per certificate, named after its CN.
+
+  --pass-file FILE  the PKCS#12 password from the first line of FILE
+                    (otherwise it is asked for; never on the command line)
+  -h, --help        this text      -V  the version
+EOF
+}
+
+die()  { echo "cert-tool: $*" >&2; exit 1; }
+note() { echo "cert-tool: $*" >&2; }
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# openssl: CERT_TOOL_OPENSSL, else Homebrew's openssl@3 (macOS ships
+# LibreSSL), else the one on the PATH.
+OPENSSL="${CERT_TOOL_OPENSSL:-}"
+if [[ -z "$OPENSSL" ]]; then
+    for o in /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl openssl; do
+        command -v "$o" >/dev/null 2>&1 && { OPENSSL="$o"; break; }
+    done
+fi
+[[ -n "$OPENSSL" ]] || die "openssl not found (set CERT_TOOL_OPENSSL)"
+ossl() { "$OPENSSL" "$@"; }
+
+umask 077
+T="$(mktemp -d "${TMPDIR:-/tmp}/cert-tool.XXXXXX")" || die "cannot make a temporary directory"
+trap 'rm -rf "$T"' EXIT
+
+PASS_FILE=""
+NCERT=0          # certificates read: $T/c-001.pem ...
+CSR=""           # a CSR read
+KEY=""           # a private key read (unencrypted), or KEY_ENC=1
+KEY_ENC=0
+
+###############################################################################
+# Reading
+###############################################################################
+
+ask_pass() {    # PROMPT [twice]
+    local p q
+    if [[ -n "$PASS_FILE" ]]; then head -n 1 "$PASS_FILE" | tr -d '\r\n'; return; fi
+    [[ -r /dev/tty ]] || die "a PKCS#12 password is needed: --pass-file FILE"
+    printf '%s: ' "$1" >/dev/tty; IFS= read -rs p </dev/tty; printf '\n' >/dev/tty
+    if [[ "${2:-}" == twice ]]; then
+        printf 'Again: ' >/dev/tty; IFS= read -rs q </dev/tty; printf '\n' >/dev/tty
+        [[ "$p" == "$q" ]] || die "the two passwords differ"
+    fi
+    printf '%s' "$p"
+}
+
+add_cert() {    # FILE (one certificate, any form openssl reads)
+    local out
+    NCERT=$((NCERT + 1)); out="$(printf '%s/c-%03d.pem' "$T" "$NCERT")"
+    ossl x509 -in "$1" -out "$out" 2>/dev/null || { NCERT=$((NCERT - 1)); return 1; }
+}
+
+# read_pem FILE - every PEM block: certificates, PKCS#7, a CSR, a key.
+read_pem() {
+    local d b label n=0
+    d="$(mktemp -d "$T/pem.XXXXXX")"
+    tr -d '\r' < "$1" | awk -v d="$d" '
+        /^-----BEGIN [A-Z0-9 #]+-----/ {
+            n++; f = sprintf("%s/%03d", d, n); l = $0
+            sub(/^-----BEGIN /, "", l); sub(/-----.*$/, "", l)
+            print l > (f ".label"); close(f ".label")
+        }
+        f != "" { print > f }
+        /^-----END / && f != "" { close(f); f = "" }'
+    for b in "$d"/[0-9][0-9][0-9]; do
+        [[ -f "$b" ]] || continue
+        label="$(cat "${b}.label")"
+        case "$label" in
+            *CERTIFICATE\ REQUEST) CSR="$b" ;;
+            "ENCRYPTED PRIVATE KEY") KEY_ENC=1 ;;
+            *PRIVATE\ KEY)
+                if grep -q '^Proc-Type: 4,ENCRYPTED' "$b"; then KEY_ENC=1; else KEY="$b"; fi ;;
+            PKCS7) ossl pkcs7 -in "$b" -print_certs -out "${b}.certs" 2>/dev/null && read_pem "${b}.certs" ;;
+            *CERTIFICATE) add_cert "$b" || note "a certificate that openssl cannot read is left out" ;;
+        esac
+        n=$((n + 1))
+    done
+    (( n > 0 ))
+}
+
+read_p12() {    # FILE
+    local pw legacy
+    pw="$(ask_pass "Password of ${1##*/}")"
+    for legacy in "" -legacy; do
+        # shellcheck disable=SC2086
+        if printf '%s\n' "$pw" | ossl pkcs12 $legacy -in "$1" -passin stdin -nokeys -out "$T/p12.pem" 2>/dev/null; then
+            printf '%s\n' "$pw" | ossl pkcs12 $legacy -in "$1" -passin stdin -nocerts -nodes -out "$T/p12.key" 2>/dev/null
+            read_pem "$T/p12.pem"
+            [[ -s "$T/p12.key" ]] && read_pem "$T/p12.key"
+            return 0
+        fi
+    done
+    die "${1}: cannot open the PKCS#12 file (wrong password?)"
+}
+
+read_remote() { # HOST:PORT
+    local host="${1%:*}" port="${1##*:}" to=""
+    command -v timeout >/dev/null 2>&1 && to="timeout 15"
+    # shellcheck disable=SC2086
+    $to "$OPENSSL" s_client -connect "${host}:${port}" -servername "$host" -showcerts \
+        </dev/null >"$T/remote" 2>/dev/null
+    read_pem "$T/remote" && (( NCERT > 0 )) || die "${1}: no certificate (no TLS on that port, or not reachable)"
+}
+
+load() {        # SOURCE
+    local src="$1" f
+    case "$src" in
+        https://*) src="${src#https://}"; src="${src%%/*}"; [[ "$src" == *:* ]] || src="${src}:443"; read_remote "$src"; return ;;
+    esac
+    if [[ "$src" == - ]]; then cat > "$T/stdin"; f="$T/stdin"
+    elif [[ -e "$src" ]]; then f="$src"
+    elif [[ "$src" =~ ^[A-Za-z0-9._-]+:[0-9]+$ ]]; then read_remote "$src"; return
+    else die "${src}: no such file (or HOST:PORT)"
+    fi
+    [[ -r "$f" ]] || die "${src}: cannot read it"
+    case "$(lower "$src")" in *.pfx|*.p12) read_p12 "$f"; return ;; esac
+    if grep -q -- '-----BEGIN ' "$f" 2>/dev/null; then read_pem "$f"
+    elif add_cert "$f"; then :
+    elif ossl pkcs7 -inform DER -in "$f" -print_certs -out "$T/p7.pem" 2>/dev/null; then read_pem "$T/p7.pem"
+    elif ossl req -inform DER -in "$f" -out "$T/csr.pem" 2>/dev/null; then CSR="$T/csr.pem"
+    elif ossl pkey -inform DER -in "$f" -out "$T/key.pem" 2>/dev/null; then KEY="$T/key.pem"
+    else read_p12 "$f"
+    fi
+    (( NCERT > 0 )) || [[ -n "$CSR$KEY" ]] || (( KEY_ENC )) || die "${src}: no certificate, CSR or key found"
+}
+
+###############################################################################
+# Fields
+###############################################################################
+
+cf()        { printf '%s/c-%03d.pem' "$T" "$1"; }
+subject()   { ossl x509 -in "$(cf "$1")" -noout -subject -nameopt RFC2253 | sed 's/^subject= *//'; }
+issuer()    { ossl x509 -in "$(cf "$1")" -noout -issuer  -nameopt RFC2253 | sed 's/^issuer= *//'; }
+dn_cn()     { local cn; cn="$(printf '%s\n' "$1" | sed -n 's/^\(.*,\)\{0,1\}CN=\([^,]*\).*$/\2/p')"; printf '%s' "${cn:-$1}"; }
+fp()        { ossl x509 -in "$(cf "$1")" -noout -fingerprint "-$2" | sed 's/^.*=//'; }
+pubhash()   { ossl "$@" -pubout 2>/dev/null | ossl dgst -sha256 | sed 's/^.*= *//'; }
+cert_pub()  { ossl x509 -in "$1" -noout -pubkey 2>/dev/null | ossl dgst -sha256 | sed 's/^.*= *//'; }
+key_pub()   { pubhash pkey -in "$1"; }
+csr_pub()   { pubhash req -in "$1" -noout; }
+
+# date_of FIELD N - "EPOCH YYYY-MM-DD" of notBefore/notAfter (no GNU date).
+date_of() {
+    ossl x509 -in "$(cf "$2")" -noout "-$1" | sed 's/^[^=]*=//' | awk '{
+        m = (index("JanFebMarAprMayJunJulAugSepOctNovDec", $1) + 2) / 3; d = $2; y = $4
+        split($3, t, ":"); yy = y - (m <= 2); era = int(yy / 400); yoe = yy - era * 400
+        doy = int((153 * ((m + 9) % 12) + 2) / 5) + d - 1
+        days = era * 146097 + yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy - 719468
+        printf "%d %04d-%02d-%02d\n", days * 86400 + t[1] * 3600 + t[2] * 60 + t[3], y, m, d }'
+}
+
+ext() {         # TEXTFILE NAME - the line after "X509v3 NAME:"
+    awk -v n="X509v3 $2:" 'f { sub(/^[[:space:]]+/, ""); print; exit } index($0, n) { f = 1 }' "$1"
+}
+
+keyinfo() {     # TEXTFILE - "RSA 2048", "EC prime256v1", ...
+    local alg bits curve
+    alg="$(sed -n 's/^ *Public Key Algorithm: //p' "$1" | head -n 1)"
+    bits="$(sed -n 's/^.*Key: (\([0-9]*\) bit.*$/\1/p' "$1" | head -n 1)"
+    curve="$(sed -n 's/^ *NIST CURVE: //p' "$1" | head -n 1)"
+    [[ -n "$curve" ]] || curve="$(sed -n 's/^ *ASN1 OID: //p' "$1" | head -n 1)"
+    if [[ -z "$alg" ]]; then grep -q 'modulus' "$1" && alg=rsaEncryption; [[ -n "$curve" ]] && alg=id-ecPublicKey; fi
+    case "$alg" in
+        rsaEncryption)  echo "RSA ${bits}" ;;
+        id-ecPublicKey) echo "EC ${curve:-${bits} bit}" ;;
+        *)              echo "${alg:-?}${bits:+ ${bits}}" ;;
+    esac
+}
+
+is_ca()   { ossl x509 -in "$(cf "$1")" -noout -text | grep -A1 'Basic Constraints' | grep -q 'CA:TRUE'; }
+is_root() { [[ "$(subject "$1")" == "$(issuer "$1")" ]]; }
+kind() {
+    if is_ca "$1"; then if is_root "$1"; then echo "root CA"; else echo "intermediate"; fi
+    else echo "end entity"; fi
+}
+
+# signs J I - certificate J signed certificate I.
+signs() {
+    [[ "$(subject "$1")" == "$(issuer "$2")" ]] || return 1
+    ossl verify -no_check_time -partial_chain -CAfile "$(cf "$1")" "$(cf "$2")" >/dev/null 2>&1 \
+        || ossl verify -partial_chain -CAfile "$(cf "$1")" "$(cf "$2")" >/dev/null 2>&1
+}
+
+PARENT=()       # PARENT[i]: the certificate in SOURCE that signed i, or 0
+chain_links() {
+    local i j
+    for (( i = 1; i <= NCERT; i++ )); do
+        PARENT[i]=0
+        is_root "$i" && continue
+        for (( j = 1; j <= NCERT; j++ )); do
+            (( j != i )) && signs "$j" "$i" && { PARENT[i]=$j; break; }
+        done
+    done
+}
+
+# chains - one line per chain: "1 > 2 > 3" from the certificate to the top.
+chains() {
+    local i k start line seen
+    for (( start = 1; start <= NCERT; start++ )); do
+        for (( k = 1; k <= NCERT; k++ )); do (( PARENT[k] == start )) && continue 2; done
+        line="$start" i=$start seen=" $start "
+        while (( PARENT[i] > 0 )) && [[ "$seen" != *" ${PARENT[i]} "* ]]; do
+            i=${PARENT[i]}; line="${line} > ${i}"; seen="${seen}${i} "
+        done
+        if is_root "$i"; then line="${line} (ends at a root CA)"
+        else line="${line} (the issuer of ${i} is not here: $(dn_cn "$(issuer "$i")"))"; fi
+        echo "$line"
+    done
+}
+
+# ordered [N...] - the certificate numbers in chain order (each followed by
+# the one that signed it); the rest in their order.
+ordered() {
+    local want=" ${*} " out=" " line n
+    [[ $# -gt 0 ]] || want=" $(seq_all) "
+    while IFS= read -r line; do
+        for n in ${line%% (*}; do
+            [[ "$n" == ">" ]] && continue
+            [[ "$want" == *" $n "* && "$out" != *" $n "* ]] && out="${out}${n} "
+        done
+    done < <(chains)
+    for n in $want; do [[ "$out" == *" $n "* ]] || out="${out}${n} "; done
+    echo $out
+}
+seq_all() { local i s=""; for (( i = 1; i <= NCERT; i++ )); do s="$s $i"; done; echo $s; }
+
+key_matches() { # KEYFILE - the numbers of the certificates it belongs to
+    local h i s=""
+    h="$(key_pub "$1")"
+    for (( i = 1; i <= NCERT; i++ )); do [[ "$(cert_pub "$(cf "$i")")" == "$h" ]] && s="$s $i"; done
+    echo $s
+}
+
+###############################################################################
+# show
+###############################################################################
+
+row() { printf '  %-12s %s\n' "$1:" "$2"; }
+
+show_overview() {
+    local i e d now days cn
+    now="$(date -u +%s)"
+    if (( NCERT > 0 )); then
+        printf ' %2s  %-12s %-10s %6s  %-34s %s\n' "#" Type Expires Days Subject Issuer
+        for (( i = 1; i <= NCERT; i++ )); do
+            read -r e d <<< "$(date_of enddate "$i")"
+            days=$(( (e - now) / 86400 )); (( e <= now )) && days="EXPIRED"
+            cn="$(dn_cn "$(subject "$i")")"; (( ${#cn} > 34 )) && cn="${cn:0:33}~"
+            printf ' %2d  %-12s %-10s %6s  %-34s %s\n' "$i" "$(kind "$i")" "$d" "$days" "$cn" \
+                "$(is_root "$i" && echo "(itself)" || dn_cn "$(issuer "$i")")"
+        done
+        echo
+        chains | sed 's/^/ Chain: /'
+    fi
+    show_extras
+    (( NCERT > 0 )) && echo " Details: cert-tool show SOURCE N    Everything: cert-tool show SOURCE N --text"
+    return 0
+}
+
+show_extras() {
+    local m
+    if [[ -n "$CSR" ]]; then
+        ossl req -in "$CSR" -noout -text > "$T/csr.txt" 2>/dev/null
+        echo " CSR: $(ossl req -in "$CSR" -noout -subject -nameopt RFC2253 | sed 's/^subject= *//'), $(keyinfo "$T/csr.txt")"
+        m="$(ext "$T/csr.txt" "Subject Alternative Name")"; [[ -n "$m" ]] && echo "      ${m}"
+    fi
+    if [[ -n "$KEY" ]]; then
+        ossl pkey -in "$KEY" -noout -text > "$T/key.txt" 2>/dev/null
+        m="$(key_matches "$KEY")"
+        echo " Private key (not shown): $(keyinfo "$T/key.txt"), $( [[ -n "$m" ]] && echo "belongs to certificate ${m// /, }" || echo "belongs to none of the certificates")$( [[ -n "$CSR" ]] && { [[ "$(csr_pub "$CSR")" == "$(key_pub "$KEY")" ]] && echo " and to the CSR" || echo "; not to the CSR"; })"
+    fi
+    (( KEY_ENC )) && echo " Private key (not shown): encrypted"
+    return 0
+}
+
+show_one() {    # N
+    local i="$1" t="$T/text" s e sd ed now state m p
+    ossl x509 -in "$(cf "$i")" -noout -text > "$t"
+    read -r s sd <<< "$(date_of startdate "$i")"; read -r e ed <<< "$(date_of enddate "$i")"
+    now="$(date -u +%s)"
+    if (( e <= now )); then state="EXPIRED"; elif (( s > now )); then state="not valid yet"
+    else state="$(( (e - now) / 86400 )) days left"; fi
+    echo "== Certificate ${i} of ${NCERT}"
+    row Subject "$(subject "$i")"
+    row Issuer "$(issuer "$i")"
+    row Type "$(kind "$i")"
+    row Valid "${sd} to ${ed} (${state})"
+    m="$(ext "$t" "Subject Alternative Name")"; [[ -n "$m" ]] && row Names "$m"
+    row Key "$(keyinfo "$t")"
+    row Signature "$(sed -n 's/^ *Signature Algorithm: //p' "$t" | head -n 1)"
+    m="$(ext "$t" "Key Usage")"; [[ -n "$m" ]] && row "Key usage" "$m"
+    m="$(ext "$t" "Extended Key Usage")"; [[ -n "$m" ]] && row "Ext. usage" "$m"
+    row Serial "$(ossl x509 -in "$(cf "$i")" -noout -serial | sed 's/^.*=//')"
+    row SHA-256 "$(fp "$i" sha256)"
+    row SHA-1 "$(fp "$i" sha1)"
+    p="${PARENT[i]:-0}"
+    if is_root "$i"; then row "Signed by" "itself (root CA)"
+    elif (( p > 0 )); then row "Signed by" "certificate ${p} ($(dn_cn "$(subject "$p")"))"
+    else row "Signed by" "not in this source"; fi
+    m="$(sed -n 's/^ *CA Issuers - URI://p' "$t" | head -n 1)"; [[ -n "$m" ]] && row "Issuer URL" "$m"
+    echo
+}
+
+cmd_show() {
+    local src="" sel="" mode=summary i
+    while (( $# > 0 )); do
+        case "$1" in
+            --text) mode=text ;;
+            --pem)  mode=pem ;;
+            --pass-file) PASS_FILE="${2:-}"; shift ;;
+            -h|--help) usage; exit 0 ;;
+            -?*) die "show: unknown option $1" ;;
+            *)   if [[ -z "$src" ]]; then src="$1"; else sel="$1"; fi ;;
+        esac
+        shift
+    done
+    [[ -n "$src" ]] || { usage >&2; exit 2; }
+    load "$src"
+    chain_links
+    if [[ -z "$sel" && "$mode" == summary ]]; then show_overview; return; fi
+    [[ -z "$sel" ]] && sel=all
+    [[ "$sel" == all ]] && sel="$(seq_all)"
+    for i in ${sel//,/ }; do
+        [[ "$i" =~ ^[0-9]+$ ]] && (( i >= 1 && i <= NCERT )) || die "no certificate ${i} (there are ${NCERT})"
+        case "$mode" in
+            text)    echo "== Certificate ${i} of ${NCERT}"; ossl x509 -in "$(cf "$i")" -noout -text -nameopt RFC2253; echo ;;
+            pem)     echo "# ${i}: $(dn_cn "$(subject "$i")")"; cat "$(cf "$i")" ;;
+            summary) show_one "$i" ;;
+        esac
+    done
+    [[ "$mode" == summary ]] && show_extras
+    return 0
+}
+
+###############################################################################
+# save, split
+###############################################################################
+
+cmd_save() {
+    local src="" out="" sel="" fmt="" norot=0 keyf="" legacy=0 force=0 list n m pw what
+    while (( $# > 0 )); do
+        case "$1" in
+            -n) sel="${2:-}"; shift ;;
+            -f) fmt="$(lower "${2:-}")"; shift ;;
+            --key) keyf="${2:-}"; shift ;;
+            --no-root) norot=1 ;;
+            --legacy) legacy=1 ;;
+            --force) force=1 ;;
+            --pass-file) PASS_FILE="${2:-}"; shift ;;
+            -?*) die "save: unknown option $1" ;;
+            *) if [[ -z "$src" ]]; then src="$1"; elif [[ -z "$out" ]]; then out="$1"; else die "save: one SOURCE and one OUT"; fi ;;
+        esac
+        shift
+    done
+    [[ -n "$src" && -n "$out" ]] || die "save needs SOURCE and OUT (cert-tool -h)"
+    if [[ -z "$fmt" ]]; then
+        case "$(lower "$out")" in
+            *.pem|*.crt) fmt=pem ;;  *.cer|*.der) fmt=der ;;  *.p7b|*.p7c) fmt=p7b ;;
+            *.pfx|*.p12) fmt=pfx ;;  *.key) fmt=key ;;
+            *) die "${out}: name the format with its extension or -f pem|der|p7b|pfx|key" ;;
+        esac
+    fi
+    [[ ! -e "$out" || $force -eq 1 ]] || die "${out} exists (--force to replace it)"
+    load "$src"
+    [[ -z "$keyf" ]] || { KEY="$T/given.key"; ossl pkey -in "$keyf" -out "$KEY" || die "${keyf}: not a readable private key"; }
+    chain_links
+
+    if [[ "$fmt" == key ]]; then
+        [[ -n "$KEY" ]] || die "no unencrypted private key in ${src}"
+        cp "$KEY" "$out" && chmod 600 "$out" && note "saved ${out}: the private key, unencrypted (only you can read it)"
+        return
+    fi
+    if (( NCERT == 0 )) && [[ -n "$CSR" && ( "$fmt" == pem || "$fmt" == der ) ]]; then
+        ossl req -in "$CSR" -outform "$( [[ $fmt == der ]] && echo DER || echo PEM)" -out "$out" && note "saved ${out}: the CSR"
+        return
+    fi
+    (( NCERT > 0 )) || die "no certificate in ${src}"
+    if [[ "$fmt" == pfx && -z "$sel" && -n "$KEY" ]]; then
+        # The chain of the certificate the key belongs to.
+        m="$(key_matches "$KEY")"; [[ -n "$m" ]] || die "the private key belongs to none of the certificates"
+        n="${m%% *}"; sel="$n"
+        while (( PARENT[n] > 0 )) && [[ " $sel " != *" ${PARENT[n]} "* ]]; do n=${PARENT[n]}; sel="$sel ${n}"; done
+    fi
+    for n in ${sel//,/ }; do [[ "$n" =~ ^[0-9]+$ ]] && (( n >= 1 && n <= NCERT )) || die "no certificate ${n} (there are ${NCERT})"; done
+    list=""
+    for n in $(ordered ${sel//,/ }); do
+        (( norot )) && is_root "$n" && continue
+        list="$list $n"
+    done
+    [[ -n "$list" ]] || die "no certificate left to save"
+    : > "$T/out.pem"; for n in $list; do cat "$(cf "$n")" >> "$T/out.pem"; done
+    set -- $list; what="$# certificate(s): $(for n in $list; do printf '%s; ' "$(dn_cn "$(subject "$n")")"; done)"
+    what="${what%; }"
+
+    case "$fmt" in
+        pem) cp "$T/out.pem" "$out" ;;
+        der) (( $# == 1 )) || die "DER holds one certificate: choose it with -n N (or save as .pem or .p7b)"
+             ossl x509 -in "$T/out.pem" -outform DER -out "$out" ;;
+        p7b) ossl crl2pkcs7 -nocrl -certfile "$T/out.pem" -outform DER -out "$out" ;;
+        pfx) [[ -n "$KEY" ]] || die "PKCS#12 needs the private key: --key FILE"
+             [[ "$(key_pub "$KEY")" == "$(cert_pub "$(cf "$1")")" ]] || die "the private key does not belong to certificate $1"
+             pw="$(ask_pass "Password for ${out##*/}" twice)"
+             local -a pbe=()
+             (( legacy )) && pbe=(-certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1)
+             printf '%s\n' "$pw" | ossl pkcs12 -export -in "$T/out.pem" -inkey "$KEY" \
+                 -name "$(dn_cn "$(subject "$1")")" "${pbe[@]}" -passout stdin -out "$out" \
+                 || die "openssl could not write ${out}"
+             what="$what, with the private key" ;;
+        *) die "unknown format ${fmt} (pem, der, p7b, pfx, key)" ;;
+    esac || die "openssl could not write ${out}"
+    note "saved ${out} (${fmt}): ${what}"
+}
+
+cmd_split() {
+    local src="" dir="." i name f
+    while (( $# > 0 )); do
+        case "$1" in
+            --pass-file) PASS_FILE="${2:-}"; shift ;;
+            -?*) die "split: unknown option $1" ;;
+            *) if [[ -z "$src" ]]; then src="$1"; else dir="$1"; fi ;;
+        esac
+        shift
+    done
+    [[ -n "$src" ]] || die "split needs SOURCE"
+    mkdir -p "$dir" || die "cannot make ${dir}"
+    load "$src"
+    (( NCERT > 0 )) || die "no certificate in ${src}"
+    for (( i = 1; i <= NCERT; i++ )); do
+        name="$(dn_cn "$(subject "$i")" | tr '/\\:*?"<>|' '_________')"
+        f="${dir}/${name}.pem"
+        if [[ -e "$f" ]]; then
+            [[ "$(ossl x509 -in "$f" -noout -fingerprint -sha256 2>/dev/null)" == "$(ossl x509 -in "$(cf "$i")" -noout -fingerprint -sha256)" ]] \
+                && { note "${f}: the same certificate is there already"; continue; }
+            f="${dir}/${name} ($(fp "$i" sha256 | tr -d ':' | cut -c1-8)).pem"
+        fi
+        cp "$(cf "$i")" "$f" && echo "$f"
+    done
+}
+
+case "${1:-}" in
+    ""|-h|--help) usage; [[ -n "${1:-}" ]] ;;
+    -V|--version) echo "cert-tool ${VERSION} ($("$OPENSSL" version))" ;;
+    show)  shift; cmd_show "$@" ;;
+    save)  shift; cmd_save "$@" ;;
+    split) shift; cmd_split "$@" ;;
+    *)     cmd_show "$@" ;;
+esac
