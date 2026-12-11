@@ -1,0 +1,256 @@
+.TH CERTLOOK 1 "2026-12-11" "certlook 0.1.0" "User Commands"
+.SH NAME
+certlook \- show certificates, and save them in another format
+.SH SYNOPSIS
+.B certlook
+.RB [ show ]
+.I source
+.RI [ n | \fBall\fR ]
+.RB [ \-\-text " | " \-\-pem ]
+.br
+.B certlook save
+.I source out
+.RB [ \-n
+.IR n [, n ...]]
+.RB [ \-\-no\-root ]
+.RB [ \-\-key
+.IR file ]
+.RB [ \-f
+.IR format ]
+.RB [ \-\-legacy ]
+.RB [ \-\-force ]
+.br
+.B certlook split
+.I source
+.RI [ dir ]
+.br
+.B certlook
+.RB \-h " | " \-V
+.SH DESCRIPTION
+.B certlook
+shows what is in a certificate file, or what a TLS server presents: each
+certificate, which one signed which, and the details of one of them. It
+saves certificates and keys in another format, chosen by the extension of
+the file to write. It runs
+.BR openssl (1)
+for the work, so that you do not have to remember its options.
+.PP
+Private keys are never shown, only their type and which certificate or CSR
+they belong to.
+.SH SOURCE
+.TP
+.I file
+PEM with any number of certificates, a CSR and a private key, in any order;
+DER; PKCS#7
+.RI ( .p7b );
+PKCS#12
+.RI ( .pfx ,
+.IR .p12 ).
+The format is found from the content, not the name, except that a
+.I .pfx
+or
+.I .p12
+file is always read as PKCS#12.
+.TP
+.B \-
+standard input.
+.TP
+.IR host : port
+what a TLS server presents on that port, with the chain it sends (for
+example
+.IR www.example.com:443 ,
+.IR sip.example.com:5061 ).
+An
+.I https://
+URL works too.
+.SH COMMANDS
+.TP
+.BI show " source"
+One line per certificate: its number, type (end entity, intermediate, root
+CA), expiry date, days left, subject, issuer, and which certificate signed it
+.RI ( itself
+for a root CA,
+.I "not here"
+when the issuer is not in the source). When the source is one chain, a line
+shows it from the certificate to the top, for example
+.IR "Chain: 2 > 3 > 1 (ends at a root CA)" .
+A CSR and a private key in the source get a line each. The word
+.B show
+can be left out.
+.TP
+.BI show " source n"
+The details of certificate
+.IR n :
+subject, issuer, type, validity, names (SANs), key, signature algorithm, key
+usage, extended key usage, serial, SHA-256 and SHA-1 fingerprints, the
+certificate that signed it, and the URL where its issuer can be fetched.
+Several numbers are separated by commas;
+.B all
+shows each certificate.
+.TP
+.B \-\-text
+everything
+.B openssl x509 \-text
+shows, for the certificates chosen (all without
+.IR n ).
+.TP
+.B \-\-pem
+the certificates chosen as PEM, on standard output.
+.TP
+.BI save " source out"
+Writes
+.I out
+in the format of its extension:
+.RS
+.TP 12
+.IR .pem ", " .crt
+PEM: the certificates in chain order, from the certificate to its root CA.
+.TP
+.IR .cer ", " .der
+DER: one certificate; choose it with
+.BR \-n .
+.TP
+.IR .p7b ", " .p7c
+PKCS#7 (DER) with the certificates.
+.TP
+.IR .pfx ", " .p12
+PKCS#12: the certificate the private key belongs to, its chain from the
+source, and the key. The key comes from the source or from
+.BR \-\-key .
+The password for the new file is asked for twice.
+.TP
+.I .key
+the private key alone, unencrypted; only its owner can read the file.
+.RE
+.IP
+Without certificates, a CSR in the source is saved as
+.I .pem
+or
+.IR .der .
+An existing
+.I out
+is not replaced without
+.BR \-\-force .
+.TP
+.BI split " source" " \fR[\fIdir\fR]"
+One PEM file per certificate in
+.I dir
+(default: the current directory), named after its CN, for example
+.IR "Telia Root CA v2.pem" .
+A certificate already there is left as it is; another one with the same
+name gets the start of its fingerprint added.
+.SH OPTIONS
+.TP
+.BI \-n " n\fR[\fP,n\fR...]\fP"
+save: only these certificates (numbers as
+.B show
+lists them).
+.TP
+.B \-\-no\-root
+save: leave out the root CA, as most servers want their chain.
+.TP
+.BI \-\-key " file"
+save: the private key for a PKCS#12 file, when it is not in the source.
+.TP
+.BI \-f " format"
+save: the format, when the extension of
+.I out
+does not say it:
+.BR pem ,
+.BR der ,
+.BR p7b ,
+.B pfx
+or
+.BR key .
+.TP
+.B \-\-legacy
+save: a PKCS#12 file with 3DES and SHA\-1, which older Windows versions and
+some appliances need. Without it, openssl's default (AES\-256 with OpenSSL
+3) is used.
+.TP
+.B \-\-force
+save: replace
+.I out
+if it exists.
+.TP
+.BI \-\-pass\-file " file"
+the password of a PKCS#12 file, read from the first line of
+.IR file ,
+for reading and for writing one. Without it, the password is asked for on
+the terminal. A password is never given on the command line.
+.TP
+.BR \-h ", " \-\-help
+a short help text.
+.TP
+.BR \-V ", " \-\-version
+the version, and the openssl it uses.
+.SH ENVIRONMENT
+.TP
+.B CERTLOOK_OPENSSL
+the openssl to run. Without it:
+.I /opt/homebrew/opt/openssl@3/bin/openssl
+or
+.I /usr/local/opt/openssl@3/bin/openssl
+(Homebrew on macOS) when there, else
+.B openssl
+from the PATH.
+.TP
+.B TMPDIR
+where the temporary files go (removed at the end).
+.SH EXIT STATUS
+0 when it worked; otherwise not 0, with a message on standard error.
+.SH EXAMPLES
+What a file holds, and how it chains:
+.PP
+.RS
+.B certlook server.pfx
+.RE
+.PP
+The details of certificate 2, and everything openssl knows about it:
+.PP
+.RS
+.B certlook show chain.pem 2
+.br
+.B certlook show chain.pem 2 \-\-text
+.RE
+.PP
+What a server presents on port 5061:
+.PP
+.RS
+.B certlook sip.example.com:5061
+.RE
+.PP
+From PKCS#12 to a certificate with its chain and a key, as a server wants
+them:
+.PP
+.RS
+.B certlook save server.pfx server.crt \-\-no\-root
+.br
+.B certlook save server.pfx server.key
+.RE
+.PP
+From a certificate and its key to PKCS#12 for an older Windows:
+.PP
+.RS
+.B certlook save server.crt server.pfx \-\-key server.key \-\-legacy
+.RE
+.PP
+One certificate of a chain as DER, and a CA bundle as one file per CA:
+.PP
+.RS
+.B certlook save chain.pem server.cer \-n 1
+.br
+.B certlook split ca\-bundle.pem cas/
+.RE
+.SH NOTES
+Runs with bash 3.2 or later: on Linux, on macOS (also with the system's
+LibreSSL; OpenSSL 3 from Homebrew is preferred) and in Git Bash on Windows.
+.SH SEE ALSO
+.BR openssl (1),
+.BR openssl\-x509 (1),
+.BR openssl\-pkcs12 (1),
+.BR openssl\-s_client (1)
+.PP
+https://github.com/krennrobert/certlook
+.SH LICENSE
+MIT. See the file LICENSE.

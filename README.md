@@ -15,7 +15,7 @@ certlook save chain.pem leaf.cer -n 1  # one certificate as DER
 certlook split ca-bundle.pem cas/      # one file per certificate, named by CN
 ```
 
-`certlook -h` lists everything.
+`certlook -h` lists everything; `man certlook` explains it.
 
 **Reads:** PEM (any number of certificates, a CSR, a private key, in any
 order), DER, PKCS#7 (.p7b), PKCS#12 (.pfx/.p12), a TLS server (HOST:PORT or
@@ -37,11 +37,16 @@ from a file with `--pass-file FILE`; never on the command line.
 
 ## Install
 
-Copy `certlook` to a directory on your PATH:
+Copy `certlook` to a directory on your PATH, and its man page:
 
 ```
 sudo install -m 755 certlook /usr/local/bin/
+sudo install -m 644 -D certlook.1 /usr/local/share/man/man1/certlook.1
 ```
+
+`man certlook` then describes everything; `man ./certlook.1` reads it
+without installing. (On macOS, `install` has no `-D`: create the directory
+first with `sudo mkdir -p /usr/local/share/man/man1`.)
 
 - **Linux:** bash and openssl are there.
 - **macOS:** works with the system's bash 3.2. The system's openssl is
