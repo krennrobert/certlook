@@ -37,16 +37,24 @@ from a file with `--pass-file FILE`; never on the command line.
 
 ## Install
 
-Copy `certlook` to a directory on your PATH, and its man page:
+From the latest release, on Linux or macOS:
+
+```
+sudo mkdir -p /usr/local/bin /usr/local/share/man/man1
+sudo curl -fsSL -o /usr/local/bin/certlook https://github.com/krennrobert/certlook/releases/latest/download/certlook
+sudo curl -fsSL -o /usr/local/share/man/man1/certlook.1 https://github.com/krennrobert/certlook/releases/latest/download/certlook.1
+sudo chmod 755 /usr/local/bin/certlook
+```
+
+The same again updates it. From a clone instead:
 
 ```
 sudo install -m 755 certlook /usr/local/bin/
-sudo install -m 644 -D certlook.1 /usr/local/share/man/man1/certlook.1
+sudo install -m 644 certlook.1 /usr/local/share/man/man1/
 ```
 
 `man certlook` then describes everything; `man ./certlook.1` reads it
-without installing. (On macOS, `install` has no `-D`: create the directory
-first with `sudo mkdir -p /usr/local/share/man/man1`.)
+without installing.
 
 - **Linux:** bash and openssl are there.
 - **macOS:** works with the system's bash 3.2. The system's openssl is
