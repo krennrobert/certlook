@@ -96,6 +96,9 @@ Differences from the bash version:
 - `--text` shows what .NET knows (`ToString` and each extension), not
   openssl's text.
 - Standard input (`-`) takes PEM text only; give DER and PKCS#12 as files.
+- The certificates of a PKCS#7 or PKCS#12 file are numbered in chain order
+  (the certificate first): such files hold an unordered set, which Windows
+  hands back in its own order.
 - `.key` files written on Windows are not limited to you: keep them in your
   profile, or save a `.pfx` instead.
 

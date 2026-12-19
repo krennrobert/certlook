@@ -145,11 +145,36 @@ function Read-Pem([string]$text) {
     return ($n -gt 0)
 }
 
+function Same-Name([byte[]]$a, [byte[]]$b) { return [Linq.Enumerable]::SequenceEqual($a, $b) }
+
+# Get-ChainOrder CERTS [FIRST] - FIRST (else a certificate that signs none
+# of the others), then its chain upwards, then the rest: PKCS#7 and PKCS#12
+# hold an unordered set, which Windows and .NET hand back in varying order.
+function Get-ChainOrder($certs, $first) {
+    $rest = [System.Collections.Generic.List[X509Certificate2]]::new(); foreach ($c in $certs) { $rest.Add($c) }
+    $order = [System.Collections.Generic.List[X509Certificate2]]::new()
+    $cur = $first
+    if (-not $cur) {
+        $cur = $rest | Where-Object {
+            $me = $_
+            -not ($rest | Where-Object { $_ -ne $me -and (Same-Name $_.IssuerName.RawData $me.SubjectName.RawData) })
+        } | Select-Object -First 1
+    }
+    while ($cur) {
+        $order.Add($cur); [void]$rest.Remove($cur)
+        if (Same-Name $cur.SubjectName.RawData $cur.IssuerName.RawData) { break }
+        $iss = $cur.IssuerName.RawData
+        $cur = $rest | Where-Object { Same-Name $_.SubjectName.RawData $iss } | Select-Object -First 1
+    }
+    $order.AddRange($rest)
+    return , $order
+}
+
 function Read-P7([byte[]]$der) {
     try {
         $cms = [System.Security.Cryptography.Pkcs.SignedCms]::new()
         $cms.Decode($der)
-        foreach ($c in $cms.Certificates) { $script:Certs.Add($c) }
+        foreach ($c in (Get-ChainOrder $cms.Certificates $null)) { $script:Certs.Add($c) }
         return $true
     } catch { return $false }
 }
@@ -162,17 +187,7 @@ function Read-P12([byte[]]$bytes, [string]$name) {
     try { $col.Import($bytes, $pw, $flags) } catch { Stop-Certlook "$($name): cannot open the PKCS#12 file (wrong password?)" }
     # The certificate of the key first, then its chain upwards, then the
     # rest (the order openssl gives).
-    $rest = [System.Collections.Generic.List[X509Certificate2]]::new(); foreach ($c in $col) { $rest.Add($c) }
-    $order = [System.Collections.Generic.List[X509Certificate2]]::new()
-    $cur = $rest | Where-Object HasPrivateKey | Select-Object -First 1
-    while ($cur) {
-        $order.Add($cur); [void]$rest.Remove($cur)
-        if ([Linq.Enumerable]::SequenceEqual([byte[]]$cur.SubjectName.RawData, [byte[]]$cur.IssuerName.RawData)) { break }
-        $iss = $cur.IssuerName.RawData
-        $cur = $rest | Where-Object { [Linq.Enumerable]::SequenceEqual([byte[]]$_.SubjectName.RawData, [byte[]]$iss) } | Select-Object -First 1
-    }
-    $order.AddRange($rest)
-    foreach ($c in $order) {
+    foreach ($c in (Get-ChainOrder $col ($col | Where-Object HasPrivateKey | Select-Object -First 1))) {
         if ($c.HasPrivateKey -and -not $script:Key) {
             $k = [RSACertificateExtensions]::GetRSAPrivateKey($c); if (-not $k) { $k = [ECDsaCertificateExtensions]::GetECDsaPrivateKey($c) }; if (-not $k) { $k = [DSACertificateExtensions]::GetDSAPrivateKey($c) }
             if ($k) {
