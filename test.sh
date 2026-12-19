@@ -137,9 +137,9 @@ has "PKCS#12 found without its extension"  "$("$CT" noext.bin --pass-file pw 2>&
 
 # --public: the CCADB list (a small stand-in, with a quoted field holding a comma).
 fpr() { $O x509 -in "$1" -noout -fingerprint -sha256 | sed 's/^.*=//' | tr -d ':'; }
-{ echo '"CA Owner","Certificate Name","SHA-256 Fingerprint","Apple Status","Chrome Status","Microsoft Status","Mozilla Status"'
-  echo "\"Test, Inc.\",\"Test Root CA\",\"$(fpr root.pem)\",\"Included\",\"Included\",\"Not Included\",\"Included\""
-  echo "\"Other\",\"Other Root CA\",\"0000\",\"Included\",\"Included\",\"Included\",\"Included\""
+{ echo '"CA Owner","Certificate Name","SHA-256 Fingerprint","Revocation Status","Apple Status","Google Chrome Status","Microsoft Status","Mozilla Status"'
+  echo "\"Test, Inc.\",\"Test Root CA\",\"$(fpr root.pem)\",\"Not Revoked\",\"Included\",\"Included\",\"Not Included\",\"Included\""
+  echo "\"Other\",\"Other Root CA\",\"0000\",\"Not Revoked\",\"Included\",\"Included\",\"Included\",\"Included\""
 } > ccadb.csv
 export CERTLOOK_CCADB_FILE="$D/ccadb.csv"
 out="$("$CT" mixed.pem --public 2>&1)"

@@ -364,7 +364,7 @@ issuer_url() { ossl x509 -in "$(cf "$1")" -noout -text | sed -n 's/^ *CA Issuers
 # The Common CA Database (ccadb.org): every CA certificate of the public
 # root programs, with its status in each (Mozilla, Microsoft, Apple,
 # Chrome). One CSV file; kept CCADB_DAYS days in the cache.
-CCADB_URL="${CERTLOOK_CCADB_URL:-https://ccadb.my.salesforce-sites.com/ccadb/AllCertificateRecordsCSVFormatv2}"
+CCADB_URL="${CERTLOOK_CCADB_URL:-https://ccadb.my.salesforce-sites.com/ccadb/AllCertificateRecordsCSVFormatV5}"
 CCADB_DAYS=7
 PUBLIC=0        # --public
 
@@ -409,11 +409,11 @@ ccadb_status() {
             }
             f[++n] = v; return n
         }
-        NR == 1 { nh = split_csv($0, h); for (i = 1; i <= nh; i++) { if (h[i] ~ /^SHA-256 Fingerprint$/) col = i; if (h[i] ~ / Status$/) st[i] = h[i] } next }
+        NR == 1 { nh = split_csv($0, h); for (i = 1; i <= nh; i++) { if (h[i] ~ /^SHA-256 Fingerprint$/) col = i; if (h[i] ~ /^(Apple|Chrome|Google Chrome|Microsoft|Mozilla) Status$/) st[i] = h[i] } next }
         col {
             n = split_csv($0, f); v = toupper(f[col]); gsub(/[^0-9A-F]/, "", v)
             if (v != fp) next
-            out = ""; for (i in st) { s = st[i]; sub(/ Status$/, "", s); out = out (out == "" ? "" : "\t") s ":" f[i] }
+            out = ""; for (i in st) { s = st[i]; sub(/ Status$/, "", s); sub(/^Google /, "", s); out = out (out == "" ? "" : "\t") s ":" f[i] }
             print out; exit
         }'
 }

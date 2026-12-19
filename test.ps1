@@ -155,9 +155,9 @@ try {
 
     # --public: the CCADB list (a small stand-in, with a quoted field holding a comma).
     $fp = ($root.GetCertHashString([HashAlgorithmName]::SHA256))
-    @('"CA Owner","Certificate Name","SHA-256 Fingerprint","Apple Status","Chrome Status","Microsoft Status","Mozilla Status"',
-      "`"Test, Inc.`",`"Test Root CA`",`"$fp`",`"Included`",`"Included`",`"Not Included`",`"Included`"",
-      '"Other","Other Root CA","0000","Included","Included","Included","Included"') | Set-Content ccadb.csv
+    @('"CA Owner","Certificate Name","SHA-256 Fingerprint","Revocation Status","Apple Status","Google Chrome Status","Microsoft Status","Mozilla Status"',
+      "`"Test, Inc.`",`"Test Root CA`",`"$fp`",`"Not Revoked`",`"Included`",`"Included`",`"Not Included`",`"Included`"",
+      '"Other","Other Root CA","0000","Not Revoked","Included","Included","Included","Included"') | Set-Content ccadb.csv
     $env:CERTLOOK_CCADB_FILE = Join-Path $D 'ccadb.csv'
     Has '--public: stores that include it' (Run mixed.pem --public) ([regex]::Escape('Test Root CA: trusted by Apple, Chrome, Mozilla; not by Microsoft (Not Included)'))
     Has '--public: a root not in the list' (Run bundle.pem --public) 'Other Root CA: not in the public root stores'

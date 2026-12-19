@@ -503,7 +503,7 @@ function Get-Up([int]$i) {
 # The public root stores (--public): the CCADB list
 ###############################################################################
 
-$CCADB_URL = if ($env:CERTLOOK_CCADB_URL) { $env:CERTLOOK_CCADB_URL } else { 'https://ccadb.my.salesforce-sites.com/ccadb/AllCertificateRecordsCSVFormatv2' }
+$CCADB_URL = if ($env:CERTLOOK_CCADB_URL) { $env:CERTLOOK_CCADB_URL } else { 'https://ccadb.my.salesforce-sites.com/ccadb/AllCertificateRecordsCSVFormatV5' }
 $CCADB_DAYS = 7
 
 function Get-CcadbFile {
@@ -542,8 +542,9 @@ function Write-PublicLine([string]$file, [string]$fp, [string]$name) {
     }
     if (-not $row) { "   $($name): not in the public root stores (not in the CCADB list)"; return }
     $in = @(); $out = @()
-    foreach ($p in ($row.PSObject.Properties | Where-Object Name -like '* Status' | Sort-Object Name)) {
-        $s = $p.Name -replace ' Status$', ''
+    $stores = $row.PSObject.Properties | Where-Object Name -match '^(Apple|Chrome|Google Chrome|Microsoft|Mozilla) Status$'
+    foreach ($p in ($stores | Sort-Object { $_.Name -replace '^Google ', '' })) {
+        $s = $p.Name -replace ' Status$', '' -replace '^Google ', ''
         if ($p.Value -eq 'Included') { $in += $s } else { $out += $(if ($p.Value) { "$s ($($p.Value))" } else { $s }) }
     }
     if ($in) { "   $($name): trusted by $($in -join ', ')$(if ($out) { '; not by ' + ($out -join ', ') })" }
