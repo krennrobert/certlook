@@ -13,7 +13,7 @@ using namespace System.Security.Cryptography.X509Certificates
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3.0
-$VERSION = '0.1.1'
+$VERSION = '0.2.0'
 
 if ($PSVersionTable.PSVersion -lt [version]'7.3') {
     [Console]::Error.WriteLine("certlook: needs PowerShell 7.3 or later (this is $($PSVersionTable.PSVersion)); install it from https://aka.ms/powershell")

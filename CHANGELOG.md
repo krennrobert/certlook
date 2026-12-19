@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] - 2026-12-19
 
 **Added:** `certlook.ps1`, the PowerShell version (PowerShell 7.3 or later,
 no openssl): the same commands, options and output, for Windows, macOS and
