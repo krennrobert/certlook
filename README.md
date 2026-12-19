@@ -38,6 +38,12 @@ store (the Keychain on macOS, the system's CA file elsewhere;
 or `missing` when the chain is incomplete, with the URL to download the
 missing CA when the certificate gives one.
 
+**Is a root trusted on most computers?** `certlook FILE --public` adds, for
+each root CA, whether the public root stores of Mozilla, Microsoft, Apple and
+Chrome include it. It reads the list of the Common CA Database (CCADB),
+downloaded with curl and kept for a week in `~/.cache/certlook/`; nothing of
+your file is sent anywhere.
+
 **Private keys** are never shown, only their type and which certificate (or
 CSR) they belong to. **Passwords** of PKCS#12 files are asked for, or read
 from a file with `--pass-file FILE`; never on the command line.

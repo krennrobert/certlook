@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+**Added:** `--public`: for each root CA, whether the public root stores of
+Mozilla, Microsoft, Apple and Chrome include it, from the CCADB list
+(downloaded with curl, kept for a week in `~/.cache/certlook/`).
+
 **Changed:** a CA that is not in the source is now looked for in this
 computer's trust store (macOS: the Keychain; elsewhere the system's CA file;
 `CERTLOOK_CAFILE` to choose one). The last column says `trust store` or

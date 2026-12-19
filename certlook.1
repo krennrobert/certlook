@@ -103,6 +103,16 @@ shows, for the certificates chosen (all without
 .B \-\-pem
 the certificates chosen as PEM, on standard output.
 .TP
+.B \-\-public
+after the overview: for each root CA of the source, and for the root in the
+trust store that signs the top of the chain, whether the public root stores
+of Mozilla, Microsoft, Apple and Chrome include it. certlook reads this from
+the list of the Common CA Database (CCADB), downloaded with
+.B curl
+and kept for 7 days in
+.IR ~/.cache/certlook/ccadb.csv .
+Only the list is downloaded; nothing of the source is sent anywhere.
+.TP
 .BI save " source out"
 Writes
 .I out
@@ -195,6 +205,17 @@ a short help text.
 .BR \-V ", " \-\-version
 the version, and the openssl it uses.
 .SH ENVIRONMENT
+.TP
+.B CERTLOOK_CCADB_URL
+where
+.B \-\-public
+downloads the CCADB list (a CSV file with the columns
+.I SHA-256 Fingerprint
+and
+.IR "... Status" ).
+.TP
+.B CERTLOOK_CCADB_FILE
+a copy of that list to use instead; nothing is downloaded.
 .TP
 .B CERTLOOK_CAFILE
 a PEM file of CA certificates to use as this computer's trust store. Without
