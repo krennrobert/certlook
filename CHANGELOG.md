@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+**Changed:** a CA that is not in the source is now looked for in this
+computer's trust store (macOS: the Keychain; elsewhere the system's CA file;
+`CERTLOOK_CAFILE` to choose one). The last column says `trust store` or
+`missing` instead of `not here`, a note under the table says what that
+means, and for a missing CA the URL the certificate gives to download it.
+The chain line says whether the chain is complete.
+
 ## [0.1.1] - 2026-12-11
 
 **Added:** `split -u` names the files with underscores for the spaces

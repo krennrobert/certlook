@@ -70,11 +70,16 @@ URL works too.
 One line per certificate: its number, type (end entity, intermediate, root
 CA), expiry date, days left, subject, issuer, and which certificate signed it
 .RI ( itself
-for a root CA,
-.I "not here"
-when the issuer is not in the source). When the source is one chain, a line
-shows it from the certificate to the top, for example
-.IR "Chain: 2 > 3 > 1 (ends at a root CA)" .
+for a root CA; the number of the certificate that signed it;
+.I "trust store"
+when the CA that signed it is not in the source but in this computer's
+trust store;
+.I missing
+when it is in neither: the chain is incomplete, and certlook names the URL
+the certificate gives for its CA, if any). When the source is one chain, a
+line shows it from the certificate to the top and whether it is complete,
+for example
+.IR "Chain: 1 > 2 (complete: 2 is signed by ISRG Root X1, in this computer's trust store)" .
 A CSR and a private key in the source get a line each. The word
 .B show
 can be left out.
@@ -190,6 +195,21 @@ a short help text.
 .BR \-V ", " \-\-version
 the version, and the openssl it uses.
 .SH ENVIRONMENT
+.TP
+.B CERTLOOK_CAFILE
+a PEM file of CA certificates to use as this computer's trust store. Without
+it: on macOS the system roots and those added by an administrator (Keychain);
+elsewhere
+.BR SSL_CERT_FILE ,
+openssl's own
+.IR cert.pem ,
+or the usual file of the system
+.RI ( /etc/ssl/certs/ca-certificates.crt ,
+.IR /etc/pki/tls/certs/ca-bundle.crt ,
+.IR /etc/ssl/cert.pem ,
+Git for Windows'
+.IR ca-bundle.crt ).
+On Windows this is the list Git ships, not the Windows certificate store.
 .TP
 .B CERTLOOK_OPENSSL
 the openssl to run. Without it:

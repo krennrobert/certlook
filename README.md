@@ -32,6 +32,12 @@ an https:// URL), and `-` for stdin.
 | `.pfx` `.p12` | PKCS#12: the certificate the key belongs to, its chain and the key; `--legacy` for older Windows and appliances (3DES, SHA-1) |
 | `.key` | the private key alone, unencrypted, readable only by you |
 
+**A CA that is not in the file** is looked for in this computer's trust
+store (the Keychain on macOS, the system's CA file elsewhere;
+`CERTLOOK_CAFILE` chooses another). The last column then says `trust store`,
+or `missing` when the chain is incomplete, with the URL to download the
+missing CA when the certificate gives one.
+
 **Private keys** are never shown, only their type and which certificate (or
 CSR) they belong to. **Passwords** of PKCS#12 files are asked for, or read
 from a file with `--pass-file FILE`; never on the command line.

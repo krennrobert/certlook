@@ -36,11 +36,15 @@ $O x509 -req -in server.csr -CA int.pem -CAkey int.key -CAcreateserial -out serv
 # Out of order, with the key: as people get them.
 cat root.pem server.pem int.pem > mixed.pem
 printf 'secret\n' > pw
+# The trust store: none of the test CAs, unless a test says so.
+$O req -x509 -newkey rsa:2048 -nodes -keyout other.key -out store.pem -days 30 -subj "/CN=Some Public Root" \
+    -addext "basicConstraints=critical,CA:TRUE" 2>/dev/null
+export CERTLOOK_CAFILE="$D/store.pem"
 
 out="$("$CT" mixed.pem 2>&1)"
 has "overview: three certificates"        "$out" "server.example.com"
 has "overview: root CA found"             "$out" "root CA"
-has "overview: chain in order"            "$out" "Chain: 2 > 3 > 1 (ends at a root CA)"
+has "overview: chain in order"            "$out" "Chain: 2 > 3 > 1 (complete: it ends at a root CA in this source)"
 
 # A bundle of CAs: no chain line; the column says who signed each.
 $O req -x509 -newkey rsa:2048 -nodes -keyout other-root.key -out other-root.pem -days 30 -subj "/CN=Other Root CA" \
@@ -60,7 +64,16 @@ out="$("$CT" show mixed.pem 1 --text 2>&1)"
 has "--text: openssl's text"              "$out" "Public-Key: (2048 bit)"
 
 out="$(cat server.pem | "$CT" show - 2>&1)"
-has "stdin: its issuer not here"          "$out" "Test Issuing CA              not here"
+has "stdin: its CA missing"               "$out" "Test Issuing CA              missing"
+has "missing: explained"                  "$out" "neither in this source nor in this computer's trust store"
+cat int.pem server.pem > noroot.pem
+out="$(CERTLOOK_CAFILE="$D/root.pem" "$CT" noroot.pem 2>&1)"
+has "trust store: in the column"          "$out" "Test Root CA                 trust store"
+has "trust store: the chain complete"     "$out" "complete: 1 is signed by Test Root CA, in this computer's trust store"
+out="$(CERTLOOK_CAFILE="$D/root.pem" "$CT" show noroot.pem 1 2>&1)"
+has "trust store: in the details"         "$out" "Test Root CA: in this computer's trust store, not in this source"
+out="$(CERTLOOK_CAFILE="$D/pw" "$CT" noroot.pem 2>&1)"
+has "no trust store: said so"             "$out" "no trust store was found on this computer"
 
 cat server.pem server.key > withkey.pem
 out="$("$CT" withkey.pem 2>&1)"
@@ -87,7 +100,7 @@ has "save .p7b: read back"                "$("$CT" chain.p7b 2>&1)" "Chain: 1 > 
 "$CT" save mixed.pem server.pfx --key server.key --pass-file pw 2>/dev/null
 has "save .pfx: written"                  "$(ls server.pfx 2>&1)" "server.pfx"
 out="$("$CT" server.pfx --pass-file pw 2>&1)"
-has "read .pfx: the whole chain"          "$out" "Chain: 1 > 2 > 3 (ends at a root CA)"
+has "read .pfx: the whole chain"          "$out" "Chain: 1 > 2 > 3 (complete: it ends at a root CA in this source)"
 has "read .pfx: the key belongs"          "$out" "belongs to certificate 1"
 
 "$CT" save server.pfx legacy.p12 --legacy --pass-file pw 2>/dev/null
