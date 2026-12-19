@@ -53,18 +53,14 @@ from a file with `--pass-file FILE`; never on the command line.
 From the latest release, on Linux or macOS:
 
 ```
-sudo mkdir -p /usr/local/bin /usr/local/share/man/man1
-sudo curl -fsSL -o /usr/local/bin/certlook https://github.com/krennrobert/certlook/releases/latest/download/certlook
-sudo curl -fsSL -o /usr/local/share/man/man1/certlook.1 https://github.com/krennrobert/certlook/releases/latest/download/certlook.1
-sudo chmod 755 /usr/local/bin/certlook
+curl -fsSL https://github.com/krennrobert/certlook/releases/latest/download/install.sh | bash
 ```
 
-The same again updates it. From a clone instead:
-
-```
-sudo install -m 755 certlook /usr/local/bin/
-sudo install -m 644 certlook.1 /usr/local/share/man/man1/
-```
+It installs `certlook` and its man page into `/usr/local` (with sudo where
+needed); the same again updates it. From a clone, `./install.sh` installs
+that copy. Options: `--user` installs into `~/.local` without sudo,
+`--uninstall` removes it, `PREFIX=DIR` chooses another place (with the
+download: `... | bash -s -- --user`).
 
 `man certlook` then describes everything; `man ./certlook.1` reads it
 without installing.

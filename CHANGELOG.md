@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+**Added:** `install.sh` for Linux and macOS: installs certlook and its man
+page from a clone, or from the latest release with
+`curl -fsSL .../releases/latest/download/install.sh | bash`; `--user`,
+`--uninstall`, `PREFIX=`. Attached to each release.
+
 **Added:** `--public`: for each root CA, whether the public root stores of
 Mozilla, Microsoft, Apple and Chrome include it, from the CCADB list
 (downloaded with curl, kept for a week in `~/.cache/certlook/`).

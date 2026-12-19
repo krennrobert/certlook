@@ -20,6 +20,6 @@ jobs:
             || { echo "tag ${{ github.event.release.tag_name }}, but certlook says VERSION=${v}"; exit 1; }
       - run: ./test.sh
       - name: Attach certlook and certlook.1
-        run: gh release upload "${{ github.event.release.tag_name }}" certlook certlook.1 --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" certlook certlook.1 install.sh --clobber
         env:
           GH_TOKEN: ${{ github.token }}
