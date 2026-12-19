@@ -290,6 +290,9 @@ One certificate of a chain as DER, and a CA bundle as one file per CA:
 .RE
 .SH NOTES
 Runs with bash 3.2 or later: on Linux, on macOS and in Git Bash on Windows.
+.B certlook.ps1
+is the same tool for PowerShell 7.3 or later, without openssl; there the
+trust store on Windows is the Windows certificate store.
 .PP
 On macOS, OpenSSL 3 from Homebrew is preferred. The system's LibreSSL works
 too, but cannot check a signature against an intermediate CA: there, which

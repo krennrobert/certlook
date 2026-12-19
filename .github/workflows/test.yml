@@ -18,3 +18,15 @@ jobs:
       # With a terminal: a password prompt would hang; the time limit fails it.
       - if: runner.os == 'Linux'
         run: timeout 300 script -qec ./test.sh /dev/null
+  # The PowerShell version, without openssl: Windows and Linux.
+  powershell:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: $PSVersionTable.PSVersion.ToString(); ./test.ps1
+        timeout-minutes: 10

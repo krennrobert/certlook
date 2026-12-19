@@ -68,17 +68,46 @@ without installing.
 - **Linux:** bash and openssl are there.
 - **macOS:** works with the system's bash 3.2. The system's openssl is
   LibreSSL; with `brew install openssl@3` certlook uses that one.
-- **Windows:** in Git Bash (Git for Windows brings bash and openssl).
+- **Windows:** in Git Bash (Git for Windows brings bash and openssl), or
+  the PowerShell version below.
 
 `CERTLOOK_OPENSSL=/path/to/openssl` chooses the openssl.
+
+## PowerShell version
+
+`certlook.ps1` does the same with PowerShell 7.3 or later and .NET, without
+openssl: the same commands, options and output. It runs on Windows, macOS
+and Linux. On Windows, "this computer's trust store" is the Windows
+certificate store.
+
+```powershell
+$d = "$env:LOCALAPPDATA\certlook"; New-Item -ItemType Directory -Force $d | Out-Null
+Invoke-WebRequest https://github.com/krennrobert/certlook/releases/latest/download/certlook.ps1 -OutFile "$d\certlook.ps1"
+Unblock-File "$d\certlook.ps1"
+[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ";$d", 'User')
+```
+
+Then, in a new window: `certlook.ps1 server.pfx`. Windows PowerShell 5.1
+(the blue one) is too old: install PowerShell 7 with
+`winget install Microsoft.PowerShell` and use `pwsh`.
+
+Differences from the bash version:
+
+- `--text` shows what .NET knows (`ToString` and each extension), not
+  openssl's text.
+- Standard input (`-`) takes PEM text only; give DER and PKCS#12 as files.
+- `.key` files written on Windows are not limited to you: keep them in your
+  profile, or save a `.pfx` instead.
 
 ## Test
 
 ```
 ./test.sh
+pwsh ./test.ps1
 ```
 
-It makes a test chain with openssl and checks every command. GitHub runs
+`test.sh` makes a test chain with openssl and checks every command;
+`test.ps1` does the same for `certlook.ps1` with .NET alone. GitHub runs
 it on Linux and Windows for every push; the `test-macos` workflow (OpenSSL 3
 and LibreSSL) is started by hand under Actions, as macOS runners can queue
 for a long time.

@@ -1,6 +1,6 @@
 name: release
 # When a release is published: check that the tag matches the script's
-# version, run the tests, and attach certlook and certlook.1 to the release.
+# version, run the tests, and attach the files to the release.
 on:
   release:
     types: [published]
@@ -18,8 +18,11 @@ jobs:
           v="$(sed -n 's/^VERSION=//p' certlook)"
           [ "v${v}" = "${{ github.event.release.tag_name }}" ] \
             || { echo "tag ${{ github.event.release.tag_name }}, but certlook says VERSION=${v}"; exit 1; }
+          p="$(sed -n "s/^\$VERSION = '\(.*\)'.*/\1/p" certlook.ps1)"
+          [ "$p" = "$v" ] || { echo "certlook.ps1 says VERSION ${p}, certlook ${v}"; exit 1; }
       - run: ./test.sh
+      - run: pwsh -NoProfile -File ./test.ps1 < /dev/null
       - name: Attach certlook and certlook.1
-        run: gh release upload "${{ github.event.release.tag_name }}" certlook certlook.1 install.sh --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" certlook certlook.1 install.sh certlook.ps1 --clobber
         env:
           GH_TOKEN: ${{ github.token }}

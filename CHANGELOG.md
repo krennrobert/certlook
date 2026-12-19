@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+**Added:** `certlook.ps1`, the PowerShell version (PowerShell 7.3 or later,
+no openssl): the same commands, options and output, for Windows, macOS and
+Linux; its own tests in `test.ps1`. Attached to each release.
+
 **Added:** `install.sh` for Linux and macOS: installs certlook and its man
 page from a clone, or from the latest release with
 `curl -fsSL .../releases/latest/download/install.sh | bash`; `--user`,
