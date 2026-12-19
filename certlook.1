@@ -7,6 +7,9 @@ certlook \- show certificates, and save them in another format
 .I source
 .RI [ n | \fBall\fR ]
 .RB [ \-\-text " | " \-\-pem ]
+.RB [ \-\-public ]
+.RB [ \-\-pass\-file
+.IR file ]
 .br
 .B certlook save
 .I source out
@@ -19,11 +22,15 @@ certlook \- show certificates, and save them in another format
 .IR format ]
 .RB [ \-\-legacy ]
 .RB [ \-\-force ]
+.RB [ \-\-pass\-file
+.IR file ]
 .br
 .B certlook split
 .I source
 .RI [ dir ]
 .RB [ \-u ]
+.RB [ \-\-pass\-file
+.IR file ]
 .br
 .B certlook
 .RB \-h " | " \-V

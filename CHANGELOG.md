@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+**Fixed:** `--public` was missing from the help's first line and from the
+man page's SYNOPSIS, which now also lists `--pass-file`.
+
 ## [0.2.0] - 2026-12-19
 
 **Added:** `certlook.ps1`, the PowerShell version (PowerShell 7.3 or later,

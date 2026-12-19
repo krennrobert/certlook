@@ -8,6 +8,8 @@ certlook server.pfx                    # what is in it, and how it chains
 certlook show chain.pem 2              # the details of certificate 2
 certlook show chain.pem 2 --text       # everything openssl knows
 certlook server.example.com:443        # what a TLS server presents
+certlook server.example.com:443 --public  # ... and whether Apple, Chrome,
+                                       # Microsoft and Mozilla trust its root
 certlook save server.pfx server.crt    # PKCS#12 to PEM (the chain)
 certlook save server.pfx server.key    # ... and its private key
 certlook save server.crt server.pfx --key server.key

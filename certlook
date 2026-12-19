@@ -9,7 +9,7 @@ usage() {
     cat <<'EOF'
 certlook - show certificates, and save them in another format
 
-  certlook [show] SOURCE [N|all] [--text | --pem]
+  certlook [show] SOURCE [N|all] [--text | --pem] [--public]
       SOURCE: a file (PEM, DER, PKCS#7, PKCS#12, CSR, key), - for stdin,
       or HOST:PORT (what a TLS server presents, with its chain).
       Without N: one line per certificate and how they chain.
