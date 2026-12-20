@@ -252,6 +252,16 @@ try {
     $env:CERTLOOK_CAFILE = Join-Path $D 'store.pem'
     $tl.Stop(); $tls.Dispose()
 
+    # The Windows certificate store as a source.
+    if ($IsWindows) {
+        Has 'cert: a whole store' (Run 'cert:\LocalMachine\Root') 'root CA'
+        $tp = (Get-ChildItem cert:\LocalMachine\Root | Select-Object -First 1).Thumbprint
+        Has 'cert: one certificate' (Run "cert:\LocalMachine\Root\$tp") '(?m)^\s+1\s+root CA'
+        Has 'cert: not there' (Run 'cert:\LocalMachine\My\0000') 'not in the certificate store'
+    } else {
+        Has 'cert: only on Windows' (Run 'cert:\LocalMachine\Root') 'the certificate store is only on Windows'
+    }
+
     Has 'missing file: an error' (Run nosuchfile) 'no such file'
     ''
     "$($script:pass) passed, $($script:fail) failed ($(& $CT -V))"
