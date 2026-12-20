@@ -49,7 +49,7 @@ certlook - show certificates, and save them in another format
 
   certlook split SOURCE [DIR] [-u]
       One PEM file per certificate, named after its CN.
-      -u: underscores for the spaces in the names (Telia_Root_CA_v2.pem).
+      -u: underscores for the spaces in the names (Example_Root_CA.pem).
 
   A CA that is not in SOURCE is looked for in this computer's trust store
   (CERTLOOK_CAFILE: a PEM file of CA certificates to use instead).

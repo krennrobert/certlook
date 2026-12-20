@@ -5,6 +5,9 @@
 **Fixed:** `--public` was missing from the help's first line and from the
 man page's SYNOPSIS, which now also lists `--pass-file`.
 
+**Changed:** the examples of `split -u` use a generic name
+(`Example_Root_CA.pem`).
+
 ## [0.2.0] - 2026-12-19
 
 **Added:** `certlook.ps1`, the PowerShell version (PowerShell 7.3 or later,
