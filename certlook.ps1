@@ -28,14 +28,19 @@ certlook - look at certificates, and save them in another format
 
 Usage:
   certlook.ps1 [show] SOURCE [N|all] [--text | --pem] [--public]
+                    [--complete]
   certlook.ps1 save SOURCE OUT [-n N[,N...]] [--no-root] [--key FILE]
-                    [-f FORMAT] [--legacy] [--force]
+                    [-f FORMAT] [--legacy] [--force] [--complete]
   certlook.ps1 split SOURCE [DIR] [-u]
+  certlook.ps1 check SOURCE [--days N] [--name NAME]
 
 SOURCE:
   FILE        PEM, DER, PKCS#7 (.p7b), PKCS#12 (.pfx, .p12), a CSR or a key
   -           standard input
   HOST:PORT   what a TLS server presents (an https:// URL works too)
+  cert:\...   Windows: a certificate of the certificate store, with the
+              chain Windows builds (cert:\LocalMachine\My\THUMBPRINT),
+              or all of a store (cert:\LocalMachine\Root)
 
 show: one line per certificate, and how they chain ("show" can be left out)
   N           the details of certificate N (1,3 or all for several)
@@ -43,6 +48,7 @@ show: one line per certificate, and how they chain ("show" can be left out)
   --pem       the certificates as PEM
   --public    whether Apple, Chrome, Microsoft and Mozilla include each root
               CA in their root stores (the CCADB list, downloaded weekly)
+  --complete  download a missing CA from the URL its certificate names
 
 save: writes OUT in the format of its extension, or of -f pem|der|p7b|pfx|key
   .pem .crt   the certificates, the server or client certificate first
@@ -55,9 +61,16 @@ save: writes OUT in the format of its extension, or of -f pem|der|p7b|pfx|key
   --key FILE  the private key, when it is not in SOURCE
   --legacy    PKCS#12 with 3DES and SHA-1, for older Windows and appliances
   --force     replace OUT if it exists
+  --complete  download a missing CA first, as show --complete does
 
 split: one PEM file per certificate in DIR, named after its common name (CN)
   -u          underscores for the spaces (Example_Root_CA.pem)
+
+check: OK, WARN or CRIT per certificate, chain and name, for scripts and
+monitoring; exit status 0 OK, 1 warning, 2 critical, 3 cannot read SOURCE
+  --days N    warn when a certificate expires within N days (default 30)
+  --name NAME the host name or address the server or client certificate
+              must have (a server: the HOST of HOST:PORT unless given)
 
 All commands:
   --pass-file FILE  the PKCS#12 password from the first line of FILE
@@ -69,10 +82,12 @@ A CA that is not in SOURCE is looked for in this computer's trust store
 (CERTLOOK_CAFILE: a PEM file of CA certificates to use instead).
 
 Examples:
-  certlook.ps1 server.pfx                       what it holds, how it chains
-  certlook.ps1 sip.example.com:5061             what a SIP server presents
-  certlook.ps1 save server.pfx server.crt --no-root    certificate and chain, PEM
-  certlook.ps1 save server.pfx server.key       ... and its private key
+  certlook.ps1 server.pfx                    what it holds, how it chains
+  certlook.ps1 sip.example.com:5061          what a SIP server presents
+  certlook.ps1 save server.pfx server.crt --no-root   certificate and chain
+  certlook.ps1 save server.pfx server.key    ... and its private key
+  certlook.ps1 check sip.example.com:5061    for monitoring: the exit status
+  certlook.ps1 cert:\LocalMachine\My\THUMBPRINT   a certificate of Windows
   More at https://github.com/krennrobert/certlook
 '@
 }

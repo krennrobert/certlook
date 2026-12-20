@@ -8,6 +8,7 @@ certlook \- look at certificates, and save them in another format
 .RI [ n | \fBall\fR ]
 .RB [ \-\-text " | " \-\-pem ]
 .RB [ \-\-public ]
+.RB [ \-\-complete ]
 .br
 .B certlook save
 .I source out
@@ -20,11 +21,19 @@ certlook \- look at certificates, and save them in another format
 .IR format ]
 .RB [ \-\-legacy ]
 .RB [ \-\-force ]
+.RB [ \-\-complete ]
 .br
 .B certlook split
 .I source
 .RI [ dir ]
 .RB [ \-u ]
+.br
+.B certlook check
+.I source
+.RB [ \-\-days
+.IR n ]
+.RB [ \-\-name
+.IR name ]
 .br
 .B certlook
 .RB \-h " | " \-V
@@ -37,7 +46,9 @@ for the password of a PKCS#12 file.
 answers the questions that come up when a certificate is installed or a
 TLS connection fails: what is in this file, which certificate signed which,
 is the chain complete, when does it expire, and what does that server
-present? It also writes certificates and keys in another format, chosen by
+present? For scripts and monitoring,
+.B check
+answers with its exit status. It also writes certificates and keys in another format, chosen by
 the extension of the file to write, for example a
 .I .pfx
 for Windows or a
@@ -140,6 +151,37 @@ example
 .IR "Example Root CA.pem" .
 A certificate already there is left as it is; another one with the same
 name gets the start of its fingerprint added.
+.TP
+.BI check " source"
+One line per finding,
+.BR OK ,
+.BR NOTE ,
+.B WARN
+or
+.BR CRIT ,
+then a summary line; the exit status says the worst (see
+.BR "EXIT STATUS" ).
+It checks:
+.RS
+.IP \(bu 2
+each certificate: expired or not valid yet (CRIT), expires within
+.B \-\-days
+(WARN);
+.IP \(bu
+each chain: incomplete (CRIT);
+.IP \(bu
+the name: the host name of
+.IR host : port ,
+or
+.BR \-\-name ,
+must be one of the names (SANs) of the server or client certificate; a
+wildcard (*.example.com) covers one label. Not there: CRIT; only in the CN,
+with no SANs: WARN;
+.IP \(bu
+the order and content: the server or client certificate first, then each
+CA in turn (WARN when not); a certificate that is not in its chain (WARN);
+a server that sends its root CA (NOTE: clients have their own).
+.RE
 .SH OPTIONS
 .SS show
 .TP
@@ -161,6 +203,14 @@ from the list of the Common CA Database (CCADB), downloaded with
 and kept for 7 days (see
 .BR FILES ).
 Only the list is downloaded; nothing of the source is sent anywhere.
+.TP
+.B \-\-complete
+when the CA that signed a certificate is neither in the source nor in the
+trust store, download it from the URL the certificate names (its
+\(lqCA Issuers\(rq URL, in DER, PEM or PKCS#7) with
+.BR curl ,
+then the CA of that one, and so on: at most 5 CAs up. The overview says
+which certificates were downloaded, and from where.
 .SS save
 .TP
 .BI \-n " n\fR[\fP,n...\fR]\fP"
@@ -194,11 +244,31 @@ OpenSSL 3).
 replace
 .I out
 if it exists.
+.TP
+.B \-\-complete
+download the missing CAs first, as
+.B show \-\-complete
+does, and save them with the rest.
 .SS split
 .TP
 .BR \-u ", " \-\-underscores
 underscores for the spaces in the file names, for example
 .IR Example_Root_CA.pem .
+.SS check
+.TP
+.BI \-\-days " n"
+WARN when a certificate expires within
+.I n
+days (default 30).
+.TP
+.BI \-\-name " name"
+the host name or IP address the server or client certificate must have.
+For
+.IR host : port ,
+.I host
+is checked unless
+.B \-\-name
+is given.
 .SS "All commands"
 .TP
 .BI \-\-pass\-file " file"
@@ -226,6 +296,7 @@ $ certlook sip.example.com:5061
 
  Chain: 1 > 2 (complete: 2 is signed by Example Root CA, in this
  computer's trust store)
+ Name: sip.example.com is one of the names of certificate 1
 
  trust store: its CA is not in this source, but in this computer's
  trust store (/etc/ssl/certs/ca\-certificates.crt).
@@ -267,6 +338,24 @@ when that CA is not in the source but in this computer's trust store;
 .I missing
 when it is in neither. For a missing CA, certlook gives the URL the
 certificate names for downloading it, if any.
+.PP
+Below the table, as far as they apply:
+.TP 12
+.B Chain
+the chain, when the source holds one (see below).
+.TP
+.B Name
+for a server: whether the host name is one of the names of its
+certificate.
+.TP
+.B Note
+what is out of place: certificates not in chain order, a certificate that
+is not in the chain, a root CA the server sends.
+.TP
+.B Downloaded
+the CAs
+.B \-\-complete
+downloaded, and from where.
 .PP
 When the source holds one chain, the
 .B Chain
@@ -369,9 +458,16 @@ a copy of that list to use instead; nothing is downloaded.
 .B TMPDIR
 where the temporary files go (removed at the end).
 .SH EXIT STATUS
+.BR show ,
+.BR save ,
+.BR split :
 0 when the command worked, also when a certificate has expired or a chain
-is incomplete: the overview says so. Not 0, with a message on standard
-error, when the source cannot be read or a file cannot be written.
+is incomplete: the overview says so. 1, with a message on standard error,
+when the source cannot be read or a file cannot be written.
+.PP
+.BR check ,
+as monitoring tools such as Nagios expect: 0 all OK (NOTE lines too), 1 a
+warning, 2 something critical, 3 the source cannot be read or reached.
 .SH EXAMPLES
 What a file holds, and how it chains:
 .PP
@@ -420,6 +516,24 @@ From a certificate and its key to PKCS#12, for an older Windows:
 .B certlook save server.crt server.pfx \-\-key server.key \-\-legacy
 .RE
 .PP
+A file that lacks its intermediate CA, completed from the URL in the
+certificate, and saved with it:
+.PP
+.RS
+.B certlook server.crt \-\-complete
+.br
+.B certlook save server.crt full.crt \-\-complete \-\-no\-root
+.RE
+.PP
+For monitoring: warn 21 days before a SIP server's certificate expires,
+and check the name clients use:
+.PP
+.RS
+.B certlook check sip.example.com:5061 \-\-days 21
+.br
+.B certlook check 192.0.2.10:5061 \-\-name sip.example.com
+.RE
+.PP
 One certificate of a chain as DER, and a CA bundle as one file per CA:
 .PP
 .RS
@@ -431,7 +545,12 @@ One certificate of a chain as DER, and a CA bundle as one file per CA:
 Runs with bash 3.2 or later: on Linux, on macOS and in Git Bash on Windows.
 .B certlook.ps1
 is the same tool for PowerShell 7.3 or later, without openssl; on Windows
-its trust store is the Windows certificate store.
+its trust store is the Windows certificate store, and a certificate of
+that store is a source too
+.RI ( cert:\eLocalMachine\eMy\e thumbprint ,
+with the chain Windows builds and the private key when it can be
+exported; or all of a store, such as
+.IR cert:\eLocalMachine\eRoot ).
 .PP
 On macOS, OpenSSL 3 from Homebrew is preferred. The system's LibreSSL works
 too, but cannot check a signature against an intermediate CA: there, which

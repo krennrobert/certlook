@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+**Added:** `check SOURCE [--days N] [--name NAME]` for scripts and
+monitoring: OK, NOTE, WARN or CRIT per certificate, chain and name, and an
+exit status of 0, 1, 2 or 3 as Nagios expects. The overview of a server
+says whether its host name is in its certificate, and notes certificates
+not in chain order, certificates not in the chain and a root CA the server
+sends. `--complete` (show, save) downloads a missing CA from the URL its
+certificate names. `certlook.ps1` reads a certificate of the Windows
+certificate store (`cert:\LocalMachine\My\THUMBPRINT`, with the chain
+Windows builds and its key when it can be exported) or a whole store.
+
 **Changed:** the documentation. The help, the man page and the README say
 first what certlook is for, then the common tasks. The man page has an
 annotated overview (OUTPUT), the terms it uses (TERMS), its options grouped

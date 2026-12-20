@@ -17,6 +17,7 @@ $ certlook sip.example.com:5061
 
  Chain: 1 > 2 (complete: 2 is signed by Example Root CA, in this
  computer's trust store)
+ Name: sip.example.com is one of the names of certificate 1
 ```
 
 One line per certificate. **Type** is `end entity` (a server or client
@@ -24,7 +25,10 @@ certificate), `intermediate` or `root CA`. **Signed by** is the number of
 the certificate that signed it, `itself` for a root CA, `trust store` when
 that CA is only in this computer's trust store, or `missing` when it is
 nowhere: then the chain is incomplete, and certlook gives the URL to
-download the missing CA when the certificate names one.
+download the missing CA when the certificate names one (`--complete`
+downloads it). For a server, certlook also says whether the host name is
+in its certificate, and notes what it sends out of place: certificates not
+in chain order, extra certificates, its root CA.
 
 ## Common tasks
 
@@ -37,6 +41,11 @@ certlook sip.example.com:5061 --public     # ... and whether Apple, Chrome,
                                            # Microsoft and Mozilla include
                                            # its root CA
 pbpaste | certlook -                       # a certificate copied (macOS)
+certlook server.crt --complete             # download a missing CA
+
+certlook check sip.example.com:5061        # OK, WARN or CRIT, and the exit
+                                           # status, for monitoring
+certlook check 192.0.2.10:5061 --name sip.example.com --days 21
 
 certlook save server.pfx server.crt --no-root  # PKCS#12 to certificate
 certlook save server.pfx server.key            # ... and the private key
@@ -64,6 +73,18 @@ order), DER, PKCS#7 (`.p7b`), PKCS#12 (`.pfx`, `.p12`), a TLS server
 | `.p7b` `.p7c` | PKCS#7 |
 | `.pfx` `.p12` | PKCS#12: the certificate the key belongs to, its chain and the key; `--legacy` for older Windows and appliances (3DES, SHA-1) |
 | `.key` | the private key alone, unencrypted, readable only by you |
+
+**check** prints OK, NOTE, WARN or CRIT per finding and exits 0 (OK), 1
+(warning), 2 (critical) or 3 (cannot read the source), as monitoring tools
+such as Nagios expect. CRIT: a certificate expired or not valid yet, an
+incomplete chain, a name that is not in the server or client certificate
+(`--name`, or the host of `HOST:PORT`; a wildcard covers one label). WARN:
+a certificate that expires within `--days` (30), certificates not in chain
+order, a certificate that is not in the chain, a name only in the CN.
+
+**--complete** (show, save) downloads a CA that is neither in the source
+nor in the trust store from the URL its certificate names ("CA Issuers"),
+up to 5 CAs; `save --complete` writes them with the rest.
 
 **Trust store:** a CA that is not in the source is looked for in this
 computer's trust store: the Keychain on macOS, the Windows certificate
@@ -109,7 +130,10 @@ download: `... | bash -s -- --user`).
 `certlook.ps1` does the same with PowerShell 7.3 or later and .NET, without
 openssl: the same commands, options and output. It runs on Windows, macOS
 and Linux. On Windows, "this computer's trust store" is the Windows
-certificate store.
+certificate store, and a certificate of that store is a source too:
+`certlook.ps1 cert:\LocalMachine\My\THUMBPRINT` shows it with the chain
+Windows builds (and saves it with its private key, when the key can be
+exported); `certlook.ps1 cert:\LocalMachine\Root` lists a whole store.
 
 ```powershell
 $d = "$env:LOCALAPPDATA\certlook"; New-Item -ItemType Directory -Force $d | Out-Null
