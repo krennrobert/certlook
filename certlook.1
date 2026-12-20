@@ -1,6 +1,6 @@
-.TH CERTLOOK 1 "2026-12-19" "certlook 0.2.0" "User Commands"
+.TH CERTLOOK 1 "2026-12-20" "certlook 0.2.0" "User Commands"
 .SH NAME
-certlook \- show certificates, and save them in another format
+certlook \- look at certificates, and save them in another format
 .SH SYNOPSIS
 .B certlook
 .RB [ show ]
@@ -8,8 +8,6 @@ certlook \- show certificates, and save them in another format
 .RI [ n | \fBall\fR ]
 .RB [ \-\-text " | " \-\-pem ]
 .RB [ \-\-public ]
-.RB [ \-\-pass\-file
-.IR file ]
 .br
 .B certlook save
 .I source out
@@ -22,34 +20,42 @@ certlook \- show certificates, and save them in another format
 .IR format ]
 .RB [ \-\-legacy ]
 .RB [ \-\-force ]
-.RB [ \-\-pass\-file
-.IR file ]
 .br
 .B certlook split
 .I source
 .RI [ dir ]
 .RB [ \-u ]
-.RB [ \-\-pass\-file
-.IR file ]
 .br
 .B certlook
 .RB \-h " | " \-V
+.PP
+Each command also takes
+.BI \-\-pass\-file " file"
+for the password of a PKCS#12 file.
 .SH DESCRIPTION
 .B certlook
-shows what is in a certificate file, or what a TLS server presents: each
-certificate, which one signed which, and the details of one of them. It
-saves certificates and keys in another format, chosen by the extension of
-the file to write. It runs
-.BR openssl (1)
-for the work, so that you do not have to remember its options.
+answers the questions that come up when a certificate is installed or a
+TLS connection fails: what is in this file, which certificate signed which,
+is the chain complete, when does it expire, and what does that server
+present? It also writes certificates and keys in another format, chosen by
+the extension of the file to write, for example a
+.I .pfx
+for Windows or a
+.I .crt
+and a
+.I .key
+for a Linux server.
 .PP
-Private keys are never shown, only their type and which certificate or CSR
-they belong to.
-.SH SOURCE
+It runs
+.BR openssl (1)
+for the work, so that you do not have to remember its options. Private keys
+are never shown, only their type and which certificate or CSR they belong
+to.
+.SH SOURCES
 .TP
 .I file
-PEM with any number of certificates, a CSR and a private key, in any order;
-DER; PKCS#7
+PEM with any number of certificates, a CSR and a private key, in any
+order; DER; PKCS#7
 .RI ( .p7b );
 PKCS#12
 .RI ( .pfx ,
@@ -63,7 +69,7 @@ file is always read as PKCS#12.
 .B \-
 standard input.
 .TP
-.IR host : port
+.IB host : port
 what a TLS server presents on that port, with the chain it sends (for
 example
 .IR www.example.com:443 ,
@@ -74,19 +80,8 @@ URL works too.
 .SH COMMANDS
 .TP
 .BI show " source"
-One line per certificate: its number, type (end entity, intermediate, root
-CA), expiry date, days left, subject, issuer, and which certificate signed it
-.RI ( itself
-for a root CA; the number of the certificate that signed it;
-.I "trust store"
-when the CA that signed it is not in the source but in this computer's
-trust store;
-.I missing
-when it is in neither: the chain is incomplete, and certlook names the URL
-the certificate gives for its CA, if any). When the source is one chain, a
-line shows it from the certificate to the top and whether it is complete,
-for example
-.IR "Chain: 1 > 2 (complete: 2 is signed by ISRG Root X1, in this computer's trust store)" .
+The overview: one line per certificate, and how they chain (see
+.BR OUTPUT ).
 A CSR and a private key in the source get a line each. The word
 .B show
 can be left out.
@@ -94,31 +89,12 @@ can be left out.
 .BI show " source n"
 The details of certificate
 .IR n :
-subject, issuer, type, validity, names (SANs), key, signature algorithm, key
-usage, extended key usage, serial, SHA-256 and SHA-1 fingerprints, the
-certificate that signed it, and the URL where its issuer can be fetched.
-Several numbers are separated by commas;
+subject, issuer, type, validity, names (SANs), key, signature algorithm,
+key usage, extended key usage, serial, SHA-256 and SHA-1 fingerprints,
+which certificate signed it, and the URL where that CA certificate can be
+downloaded. Several numbers are separated by commas;
 .B all
 shows each certificate.
-.TP
-.B \-\-text
-everything
-.B openssl x509 \-text
-shows, for the certificates chosen (all without
-.IR n ).
-.TP
-.B \-\-pem
-the certificates chosen as PEM, on standard output.
-.TP
-.B \-\-public
-after the overview: for each root CA of the source, and for the root in the
-trust store that signs the top of the chain, whether the public root stores
-of Mozilla, Microsoft, Apple and Chrome include it. certlook reads this from
-the list of the Common CA Database (CCADB), downloaded with
-.B curl
-and kept for 7 days in
-.IR ~/.cache/certlook/ccadb.csv .
-Only the list is downloaded; nothing of the source is sent anywhere.
 .TP
 .BI save " source out"
 Writes
@@ -127,14 +103,15 @@ in the format of its extension:
 .RS
 .TP 12
 .IR .pem ", " .crt
-PEM: the certificates in chain order, from the certificate to its root CA.
+the certificates in chain order: the server or client certificate first,
+then the CA that signed it, up to the root CA.
 .TP
 .IR .cer ", " .der
-DER: one certificate; choose it with
+one certificate in DER; choose it with
 .BR \-n .
 .TP
 .IR .p7b ", " .p7c
-PKCS#7 (DER) with the certificates.
+the certificates in PKCS#7 (DER).
 .TP
 .IR .pfx ", " .p12
 PKCS#12: the certificate the private key belongs to, its chain from the
@@ -155,32 +132,50 @@ An existing
 is not replaced without
 .BR \-\-force .
 .TP
-.BI split " source" " \fR[\fIdir\fR]"
+.BI split " source \fR[\fPdir\fR]\fP"
 One PEM file per certificate in
 .I dir
-(default: the current directory), named after its CN, for example
+(default: the current directory), named after its common name (CN), for
+example
 .IR "Example Root CA.pem" .
 A certificate already there is left as it is; another one with the same
 name gets the start of its fingerprint added.
-.TP
-.BR \-u ", " \-\-underscores
-split: underscores for the spaces in the file names, for example
-.IR Example_Root_CA.pem .
 .SH OPTIONS
+.SS show
 .TP
-.BI \-n " n\fR[\fP,n\fR...]\fP"
-save: only these certificates (numbers as
+.B \-\-text
+the full text from
+.BR "openssl x509 \-text" :
+all fields and extensions, for the certificates chosen (all without
+.IR n ).
+.TP
+.B \-\-pem
+the certificates chosen as PEM, on standard output.
+.TP
+.B \-\-public
+after the overview: for each root CA in the source, and for the root CA in
+the trust store that signs the top of the chain, whether Apple, Chrome,
+Microsoft and Mozilla include it in their root stores. certlook reads this
+from the list of the Common CA Database (CCADB), downloaded with
+.B curl
+and kept for 7 days (see
+.BR FILES ).
+Only the list is downloaded; nothing of the source is sent anywhere.
+.SS save
+.TP
+.BI \-n " n\fR[\fP,n...\fR]\fP"
+only these certificates (the numbers
 .B show
-lists them).
+gives).
 .TP
 .B \-\-no\-root
-save: leave out the root CA, as most servers want their chain.
+leave out the root CA, as most servers want their chain.
 .TP
 .BI \-\-key " file"
-save: the private key for a PKCS#12 file, when it is not in the source.
+the private key for a PKCS#12 file, when it is not in the source.
 .TP
 .BI \-f " format"
-save: the format, when the extension of
+the format, when the extension of
 .I out
 does not say it:
 .BR pem ,
@@ -191,14 +186,20 @@ or
 .BR key .
 .TP
 .B \-\-legacy
-save: a PKCS#12 file with 3DES and SHA\-1, which older Windows versions and
-some appliances need. Without it, openssl's default (AES\-256 with OpenSSL
-3) is used.
+a PKCS#12 file with 3DES and SHA-1, which older Windows versions and some
+appliances need. Without it, openssl's default is used (AES-256 with
+OpenSSL 3).
 .TP
 .B \-\-force
-save: replace
+replace
 .I out
 if it exists.
+.SS split
+.TP
+.BR \-u ", " \-\-underscores
+underscores for the spaces in the file names, for example
+.IR Example_Root_CA.pem .
+.SS "All commands"
 .TP
 .BI \-\-pass\-file " file"
 the password of a PKCS#12 file, read from the first line of
@@ -211,7 +212,148 @@ a short help text.
 .TP
 .BR \-V ", " \-\-version
 the version, and the openssl it uses.
+.SH OUTPUT
+The overview of a SIP server that sends its certificate and one
+intermediate CA:
+.PP
+.RS 2
+.nf
+.ft CR
+$ certlook sip.example.com:5061
+  #  Type         Expires      Days  Subject              Issuer               Signed by
+  1  end entity   2027\-06\-30    192  sip.example.com      Example Issuing CA   2
+  2  intermediate 2030\-01\-15   1122  Example Issuing CA   Example Root CA      trust store
+
+ Chain: 1 > 2 (complete: 2 is signed by Example Root CA, in this
+ computer's trust store)
+
+ trust store: its CA is not in this source, but in this computer's
+ trust store (/etc/ssl/certs/ca\-certificates.crt).
+.ft
+.fi
+.RE
+.PP
+The columns:
+.TP 12
+.B #
+the number to give to
+.B show
+and
+.BR "save \-n" .
+.TP
+.B Type
+.I end entity
+(a server or client certificate),
+.I intermediate
+(a CA certificate signed by another CA) or
+.I root CA
+(signed by itself).
+.TP
+.B Expires
+the last day it is valid, and the
+.B Days
+left;
+.I EXPIRED
+when that day has passed.
+.TP
+.BR Subject ", " Issuer
+the common names (CN) of the certificate and of the CA that signed it.
+.TP
+.B Signed by
+.I itself
+for a root CA; the number of the certificate in the source that signed it;
+.I trust store
+when that CA is not in the source but in this computer's trust store;
+.I missing
+when it is in neither. For a missing CA, certlook gives the URL the
+certificate names for downloading it, if any.
+.PP
+When the source holds one chain, the
+.B Chain
+line shows it from the server or client certificate up, and whether it is
+.I complete
+(it ends at a root CA, in the source or in the trust store) or
+.I incomplete
+(a CA certificate is missing: most clients then refuse the connection). A
+bundle of CA certificates gets no chain line.
+.SH TERMS
+.TP
+.B certificate
+a public key with names and a validity period, signed by a CA.
+.TP
+.BR "server or client certificate" " (end entity)"
+the certificate of a server or a client itself, as opposed to a CA
+certificate.
+.TP
+.B CA
+a certification authority: it signs certificates. Its own certificate is a
+CA certificate.
+.TP
+.B intermediate CA
+a CA whose certificate another CA signed.
+.TP
+.B root CA
+a CA whose certificate it signed itself. Clients trust a certificate when
+its chain ends at a root CA they have.
+.TP
+.B chain
+a certificate, the CA certificate that signed it, the one that signed that,
+and so on up to a root CA. A server sends its certificate and the
+intermediate CA certificates; the client has the root CA.
+.TP
+.B trust store
+the root CA certificates this computer trusts: on macOS the Keychain,
+elsewhere the system's CA file (see
+.BR CERTLOOK_CAFILE ).
+.TP
+.BR CN ", " SAN
+the common name in the subject, and the subject alternative names: the
+host names and addresses the certificate is valid for. Clients check the
+SANs.
+.TP
+.B CSR
+a certificate signing request: what is sent to a CA to get a certificate.
+.TP
+.BR PEM ", " DER ", " PKCS#7 ", " PKCS#12
+the file formats: PEM is text (\-\-\-\-\-BEGIN CERTIFICATE\-\-\-\-\-), DER
+is binary; PKCS#7 holds several certificates; PKCS#12 holds certificates
+and a private key, protected by a password.
+.SH FILES
+.TP
+.I ~/.cache/certlook/ccadb.csv
+the CCADB list for
+.BR \-\-public ,
+downloaded again when it is older than 7 days
+.RB ( $XDG_CACHE_HOME
+instead of
+.I ~/.cache
+when set).
 .SH ENVIRONMENT
+.TP
+.B CERTLOOK_CAFILE
+a PEM file of CA certificates to use as this computer's trust store.
+Without it: on macOS the system roots and those added by an administrator
+(Keychain); elsewhere
+.BR SSL_CERT_FILE ,
+openssl's own
+.IR cert.pem ,
+or the usual file of the system
+.RI ( /etc/ssl/certs/ca\-certificates.crt ,
+.IR /etc/pki/tls/certs/ca\-bundle.crt ,
+.IR /etc/ssl/cert.pem ,
+Git for Windows'
+.IR ca\-bundle.crt ).
+In Git Bash on Windows this is the list Git ships, not the Windows
+certificate store.
+.TP
+.B CERTLOOK_OPENSSL
+the openssl to run. Without it: Homebrew's OpenSSL 3 on macOS
+.RI ( /opt/homebrew/opt/openssl@3/bin/openssl
+or
+.IR /usr/local/opt/openssl@3/bin/openssl )
+when there, else
+.B openssl
+from the PATH.
 .TP
 .B CERTLOOK_CCADB_URL
 where
@@ -224,34 +366,12 @@ and
 .B CERTLOOK_CCADB_FILE
 a copy of that list to use instead; nothing is downloaded.
 .TP
-.B CERTLOOK_CAFILE
-a PEM file of CA certificates to use as this computer's trust store. Without
-it: on macOS the system roots and those added by an administrator (Keychain);
-elsewhere
-.BR SSL_CERT_FILE ,
-openssl's own
-.IR cert.pem ,
-or the usual file of the system
-.RI ( /etc/ssl/certs/ca-certificates.crt ,
-.IR /etc/pki/tls/certs/ca-bundle.crt ,
-.IR /etc/ssl/cert.pem ,
-Git for Windows'
-.IR ca-bundle.crt ).
-On Windows this is the list Git ships, not the Windows certificate store.
-.TP
-.B CERTLOOK_OPENSSL
-the openssl to run. Without it:
-.I /opt/homebrew/opt/openssl@3/bin/openssl
-or
-.I /usr/local/opt/openssl@3/bin/openssl
-(Homebrew on macOS) when there, else
-.B openssl
-from the PATH.
-.TP
 .B TMPDIR
 where the temporary files go (removed at the end).
 .SH EXIT STATUS
-0 when it worked; otherwise not 0, with a message on standard error.
+0 when the command worked, also when a certificate has expired or a chain
+is incomplete: the overview says so. Not 0, with a message on standard
+error, when the source cannot be read or a file cannot be written.
 .SH EXAMPLES
 What a file holds, and how it chains:
 .PP
@@ -259,7 +379,16 @@ What a file holds, and how it chains:
 .B certlook server.pfx
 .RE
 .PP
-The details of certificate 2, and everything openssl knows about it:
+What a SIP server presents on port 5061, and whether the public root stores
+include its root CA:
+.PP
+.RS
+.B certlook sip.example.com:5061
+.br
+.B certlook sip.example.com:5061 \-\-public
+.RE
+.PP
+The details of certificate 2, and the full text:
 .PP
 .RS
 .B certlook show chain.pem 2
@@ -267,14 +396,17 @@ The details of certificate 2, and everything openssl knows about it:
 .B certlook show chain.pem 2 \-\-text
 .RE
 .PP
-What a server presents on port 5061:
+A certificate copied from an e-mail (macOS; on Linux
+.B xclip \-o
+or
+.BR "wl\-paste" ):
 .PP
 .RS
-.B certlook sip.example.com:5061
+.B pbpaste | certlook \-
 .RE
 .PP
-From PKCS#12 to a certificate with its chain and a key, as a server wants
-them:
+From PKCS#12 to a certificate with its chain and a key, as a Linux server
+wants them:
 .PP
 .RS
 .B certlook save server.pfx server.crt \-\-no\-root
@@ -282,7 +414,7 @@ them:
 .B certlook save server.pfx server.key
 .RE
 .PP
-From a certificate and its key to PKCS#12 for an older Windows:
+From a certificate and its key to PKCS#12, for an older Windows:
 .PP
 .RS
 .B certlook save server.crt server.pfx \-\-key server.key \-\-legacy
@@ -293,13 +425,13 @@ One certificate of a chain as DER, and a CA bundle as one file per CA:
 .RS
 .B certlook save chain.pem server.cer \-n 1
 .br
-.B certlook split ca\-bundle.pem cas/
+.B certlook split ca\-bundle.pem cas/ \-u
 .RE
 .SH NOTES
 Runs with bash 3.2 or later: on Linux, on macOS and in Git Bash on Windows.
 .B certlook.ps1
-is the same tool for PowerShell 7.3 or later, without openssl; there the
-trust store on Windows is the Windows certificate store.
+is the same tool for PowerShell 7.3 or later, without openssl; on Windows
+its trust store is the Windows certificate store.
 .PP
 On macOS, OpenSSL 3 from Homebrew is preferred. The system's LibreSSL works
 too, but cannot check a signature against an intermediate CA: there, which
@@ -313,4 +445,5 @@ certificates have them, the key identifiers.
 .PP
 https://github.com/krennrobert/certlook
 .SH LICENSE
-MIT. See the file LICENSE.
+MIT. See the file
+.IR LICENSE .

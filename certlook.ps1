@@ -3,7 +3,7 @@ certlook.ps1 - show certificates, and save them in another format.
 The PowerShell version of certlook: the same commands, no openssl needed.
 Needs PowerShell 7.3 or later (Windows, macOS, Linux).
 
-  certlook.ps1 -h        the commands
+  certlook.ps1 -h    the commands
   Get-Help is not used: the help is the same text as certlook -h.
 
 https://github.com/krennrobert/certlook - MIT License, see LICENSE.
@@ -24,39 +24,56 @@ Add-Type -AssemblyName System.Security.Cryptography.Pkcs
 
 function Show-Usage {
 @'
-certlook - show certificates, and save them in another format
+certlook - look at certificates, and save them in another format
 
-  certlook [show] SOURCE [N|all] [--text | --pem] [--public]
-      SOURCE: a file (PEM, DER, PKCS#7, PKCS#12, CSR, key), - for stdin,
-      or HOST:PORT (what a TLS server presents, with its chain).
-      Without N: one line per certificate and how they chain.
-      N: the details of certificate N (all: of each one).
-      --text: everything .NET knows. --pem: the certificates as PEM.
-      --public: whether each root CA is in the public root stores of
-      Mozilla, Microsoft, Apple and Chrome (the CCADB list, downloaded
-      once a week).
+Usage:
+  certlook.ps1 [show] SOURCE [N|all] [--text | --pem] [--public]
+  certlook.ps1 save SOURCE OUT [-n N[,N...]] [--no-root] [--key FILE]
+                    [-f FORMAT] [--legacy] [--force]
+  certlook.ps1 split SOURCE [DIR] [-u]
 
-  certlook save SOURCE OUT [-n N[,N...]] [--no-root] [--key FILE]
-                 [-f FORMAT] [--legacy] [--force]
-      The format follows OUT's extension, or -f:
-        .pem .crt  PEM, the chain from the certificate to its root
-        .cer .der  DER, one certificate (choose it with -n)
-        .p7b .p7c  PKCS#7
-        .pfx .p12  PKCS#12 with the private key (from SOURCE or --key);
-                   --legacy: 3DES/SHA-1, for older Windows and appliances
-        .key       the private key alone, unencrypted
-      -n: only these certificates. --no-root: leave out the root CA.
+SOURCE:
+  FILE        PEM, DER, PKCS#7 (.p7b), PKCS#12 (.pfx, .p12), a CSR or a key
+  -           standard input
+  HOST:PORT   what a TLS server presents (an https:// URL works too)
 
-  certlook split SOURCE [DIR] [-u]
-      One PEM file per certificate, named after its CN.
-      -u: underscores for the spaces in the names (Example_Root_CA.pem).
+show: one line per certificate, and how they chain ("show" can be left out)
+  N           the details of certificate N (1,3 or all for several)
+  --text      the full text from .NET: all fields and extensions
+  --pem       the certificates as PEM
+  --public    whether Apple, Chrome, Microsoft and Mozilla include each root
+              CA in their root stores (the CCADB list, downloaded weekly)
 
-  A CA that is not in SOURCE is looked for in this computer's trust store
-  (CERTLOOK_CAFILE: a PEM file of CA certificates to use instead).
+save: writes OUT in the format of its extension, or of -f pem|der|p7b|pfx|key
+  .pem .crt   the certificates, the server or client certificate first
+  .cer .der   one certificate in DER (choose it with -n)
+  .p7b .p7c   the certificates in PKCS#7
+  .pfx .p12   PKCS#12: the certificate the key belongs to, its chain, the key
+  .key        the private key alone, unencrypted
+  -n N,...    only these certificates (the numbers show gives)
+  --no-root   leave out the root CA, as most servers want their chain
+  --key FILE  the private key, when it is not in SOURCE
+  --legacy    PKCS#12 with 3DES and SHA-1, for older Windows and appliances
+  --force     replace OUT if it exists
 
+split: one PEM file per certificate in DIR, named after its common name (CN)
+  -u          underscores for the spaces (Example_Root_CA.pem)
+
+All commands:
   --pass-file FILE  the PKCS#12 password from the first line of FILE
                     (otherwise it is asked for; never on the command line)
-  -h, --help        this text      -V  the version
+  -h, --help        this text
+  -V, --version     the version
+
+A CA that is not in SOURCE is looked for in this computer's trust store
+(CERTLOOK_CAFILE: a PEM file of CA certificates to use instead).
+
+Examples:
+  certlook.ps1 server.pfx                       what it holds, how it chains
+  certlook.ps1 sip.example.com:5061             what a SIP server presents
+  certlook.ps1 save server.pfx server.crt --no-root    certificate and chain, PEM
+  certlook.ps1 save server.pfx server.key       ... and its private key
+  More at https://github.com/krennrobert/certlook
 '@
 }
 

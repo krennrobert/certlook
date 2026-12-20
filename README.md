@@ -1,54 +1,84 @@
 # certlook
 
-Show certificates, and save them in another format, without remembering
-openssl's options. One bash script; needs bash and openssl.
+Look at certificates, and save them in another format, without
+remembering openssl's options. What is in this file? Which certificate
+signed which? Is the chain complete, and when does it expire? What does
+that server present?
+
+certlook is one bash script that runs openssl (Linux, macOS, Git Bash on
+Windows), and `certlook.ps1` is the same tool for PowerShell 7 (Windows,
+macOS, Linux), without openssl.
 
 ```
-certlook server.pfx                    # what is in it, and how it chains
-certlook show chain.pem 2              # the details of certificate 2
-certlook show chain.pem 2 --text       # everything openssl knows
-certlook server.example.com:443        # what a TLS server presents
-certlook server.example.com:443 --public  # ... and whether Apple, Chrome,
-                                       # Microsoft and Mozilla trust its root
-certlook save server.pfx server.crt    # PKCS#12 to PEM (the chain)
-certlook save server.pfx server.key    # ... and its private key
-certlook save server.crt server.pfx --key server.key
-certlook save chain.pem leaf.cer -n 1  # one certificate as DER
-certlook split ca-bundle.pem cas/      # one file per certificate, named by CN
-certlook split ca-bundle.pem cas/ -u   # ... with _ for the spaces  
+$ certlook sip.example.com:5061
+  #  Type         Expires      Days  Subject              Issuer               Signed by
+  1  end entity   2027-06-30    192  sip.example.com      Example Issuing CA   2
+  2  intermediate 2030-01-15   1122  Example Issuing CA   Example Root CA      trust store
+
+ Chain: 1 > 2 (complete: 2 is signed by Example Root CA, in this
+ computer's trust store)
 ```
 
-`certlook -h` lists everything; `man certlook` explains it.
+One line per certificate. **Type** is `end entity` (a server or client
+certificate), `intermediate` or `root CA`. **Signed by** is the number of
+the certificate that signed it, `itself` for a root CA, `trust store` when
+that CA is only in this computer's trust store, or `missing` when it is
+nowhere: then the chain is incomplete, and certlook gives the URL to
+download the missing CA when the certificate names one.
+
+## Common tasks
+
+```
+certlook server.pfx                        # what it holds, how it chains
+certlook show server.pfx 1                 # the details of certificate 1
+certlook show server.pfx 1 --text          # every field and extension
+certlook sip.example.com:5061              # what a server presents
+certlook sip.example.com:5061 --public     # ... and whether Apple, Chrome,
+                                           # Microsoft and Mozilla include
+                                           # its root CA
+pbpaste | certlook -                       # a certificate copied (macOS)
+
+certlook save server.pfx server.crt --no-root  # PKCS#12 to certificate
+certlook save server.pfx server.key            # ... and the private key
+certlook save server.crt server.pfx --key server.key --legacy
+                                           # to PKCS#12 for older Windows
+certlook save chain.pem server.cer -n 1    # one certificate as DER
+certlook split ca-bundle.pem cas/ -u       # one file per CA, named by CN
+```
+
+`certlook -h` lists everything; `man certlook` explains it, with the
+terms it uses.
+
+## Reference
 
 **Reads:** PEM (any number of certificates, a CSR, a private key, in any
-order), DER, PKCS#7 (.p7b), PKCS#12 (.pfx/.p12), a TLS server (HOST:PORT or
-an https:// URL), and `-` for stdin.
+order), DER, PKCS#7 (`.p7b`), PKCS#12 (`.pfx`, `.p12`), a TLS server
+(`HOST:PORT` or an `https://` URL), and `-` for standard input.
 
-**Writes**, by the extension of the file:
+**Writes**, in the format of the extension of the file to write:
 
 | Extension | Format |
 |---|---|
-| `.pem` `.crt` | PEM: the certificates in chain order, from the certificate to its root (`--no-root` leaves the root out) |
+| `.pem` `.crt` | PEM: the certificates in chain order, from the server or client certificate up to the root CA (`--no-root` leaves the root out) |
 | `.cer` `.der` | DER: one certificate (`-n N`) |
 | `.p7b` `.p7c` | PKCS#7 |
 | `.pfx` `.p12` | PKCS#12: the certificate the key belongs to, its chain and the key; `--legacy` for older Windows and appliances (3DES, SHA-1) |
 | `.key` | the private key alone, unencrypted, readable only by you |
 
-**A CA that is not in the file** is looked for in this computer's trust
-store (the Keychain on macOS, the system's CA file elsewhere;
-`CERTLOOK_CAFILE` chooses another). The last column then says `trust store`,
-or `missing` when the chain is incomplete, with the URL to download the
-missing CA when the certificate gives one.
+**Trust store:** a CA that is not in the source is looked for in this
+computer's trust store: the Keychain on macOS, the Windows certificate
+store for `certlook.ps1` on Windows, the system's CA file elsewhere.
+`CERTLOOK_CAFILE=FILE` chooses another.
 
-**Is a root trusted on most computers?** `certlook FILE --public` adds, for
-each root CA, whether the public root stores of Mozilla, Microsoft, Apple and
-Chrome include it. It reads the list of the Common CA Database (CCADB),
-downloaded with curl and kept for a week in `~/.cache/certlook/`; nothing of
-your file is sent anywhere.
+**Public root stores:** `--public` adds, for each root CA, whether Apple,
+Chrome, Microsoft and Mozilla include it in their root stores. certlook
+reads the list of the Common CA Database (CCADB), downloaded with curl and
+kept for a week in `~/.cache/certlook/`. Only the list is downloaded;
+nothing of your source is sent anywhere.
 
-**Private keys** are never shown, only their type and which certificate (or
-CSR) they belong to. **Passwords** of PKCS#12 files are asked for, or read
-from a file with `--pass-file FILE`; never on the command line.
+**Private keys** are never shown, only their type and which certificate
+(or CSR) they belong to. **Passwords** of PKCS#12 files are asked for, or
+read from a file with `--pass-file FILE`; never on the command line.
 
 ## Install
 
@@ -64,8 +94,7 @@ that copy. Options: `--user` installs into `~/.local` without sudo,
 `--uninstall` removes it, `PREFIX=DIR` chooses another place (with the
 download: `... | bash -s -- --user`).
 
-`man certlook` then describes everything; `man ./certlook.1` reads it
-without installing.
+`man ./certlook.1` reads the man page without installing.
 
 - **Linux:** bash and openssl are there.
 - **macOS:** works with the system's bash 3.2. The system's openssl is
@@ -119,16 +148,17 @@ for a long time.
 
 ## Release
 
-Set `VERSION` in `certlook` and the version in `certlook.1`, add a section
-to `CHANGELOG.md`, then tag and publish a release on GitHub:
+Set `VERSION` in `certlook`, `$VERSION` in `certlook.ps1` and the version
+in `certlook.1`, move the `[Unreleased]` section of `CHANGELOG.md` to the
+new version, then tag and publish a release on GitHub:
 
 ```
-git tag -a v0.1.0 -m "certlook 0.1.0" && git push origin v0.1.0
+git tag -a vX.Y.Z -m "certlook X.Y.Z" && git push origin vX.Y.Z
 ```
 
 Publishing it starts the `release` workflow: it checks that the tag
-matches `VERSION`, runs the tests and attaches `certlook` and `certlook.1`
-to the release.
+matches both versions, runs both test suites and attaches `certlook`,
+`certlook.1`, `certlook.ps1` and `install.sh` to the release.
 
 ## License
 

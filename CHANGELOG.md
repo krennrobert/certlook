@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+**Changed:** the documentation. The help, the man page and the README say
+first what certlook is for, then the common tasks. The man page has an
+annotated overview (OUTPUT), the terms it uses (TERMS), its options grouped
+by command, and examples by task. "The certificate" is now "the server or
+client certificate" where that is meant, and the root stores are always
+listed as Apple, Chrome, Microsoft, Mozilla.
+
 **Fixed:** `--public` was missing from the help's first line and from the
 man page's SYNOPSIS, which now also lists `--pass-file`.
 
