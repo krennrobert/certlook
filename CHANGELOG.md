@@ -5,9 +5,6 @@
 **Fixed:** `--public` was missing from the help's first line and from the
 man page's SYNOPSIS, which now also lists `--pass-file`.
 
-**Changed:** the examples of `split -u` use a generic name
-(`Example_Root_CA.pem`).
-
 ## [0.2.0] - 2026-12-19
 
 **Added:** `certlook.ps1`, the PowerShell version (PowerShell 7.3 or later,
@@ -33,7 +30,7 @@ The chain line says whether the chain is complete.
 ## [0.1.1] - 2026-12-11
 
 **Added:** `split -u` names the files with underscores for the spaces
-(`Telia_Root_CA_v2.pem`).
+(`Example_Root_CA.pem`).
 
 **Fixed:** a PKCS#12 file without its .pfx or .p12 extension made openssl
 ask for a pass phrase while certlook was still finding out what the file
