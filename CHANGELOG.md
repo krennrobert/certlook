@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+**Changed:** `-h` is a short help (the usage, and a line per command);
+`--help` gives all of it, as before. Every command takes both. `certlook`
+with nothing after it shows the short help and exits 2.
+
 **Added:** `check SOURCE [--days N] [--name NAME]` for scripts and
 monitoring: OK, NOTE, WARN or CRIT per certificate, chain and name, and an
 exit status of 0, 1, 2 or 3 as Nagios expects. The overview of a server

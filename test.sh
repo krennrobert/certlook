@@ -220,6 +220,10 @@ out="$("$CT" check "127.0.0.1:${TLS_PORT}" --name server.example.com 2>&1)"; rc=
 has "check server: --name, root a note"   "$(flat "$out")$rc" "server.example.com is one of the names.*NOTE  the server sends the root CA.*== OK0$"
 kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null
 
+out="$("$CT" -h 2>&1)"
+case "$out" in *"Usage:"*"check  OK"*) case "$out" in *"Examples:"*) bad "-h: short" "$out" ;; *) ok "-h: short" ;; esac ;; *) bad "-h: short" "$out" ;; esac
+has "--help: all of it"                   "$("$CT" save --help 2>&1)" "Examples:"
+
 out="$("$CT" nosuchfile 2>&1)"; rc=$?
 has "missing file: an error"              "$out$rc" "no such file"
 

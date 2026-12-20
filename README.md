@@ -55,8 +55,8 @@ certlook save chain.pem server.cer -n 1    # one certificate as DER
 certlook split ca-bundle.pem cas/ -u       # one file per CA, named by CN
 ```
 
-`certlook -h` lists everything; `man certlook` explains it, with the
-terms it uses.
+`certlook -h` gives the usage, `certlook --help` every option, and
+`man certlook` explains it all, with the terms it uses.
 
 ## Reference
 

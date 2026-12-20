@@ -262,6 +262,10 @@ try {
         Has 'cert: only on Windows' (Run 'cert:\LocalMachine\Root') 'the certificate store is only on Windows'
     }
 
+    $out = Run -h
+    if ($out -match '(?s)Usage:.*check  OK' -and $out -notmatch 'Examples:') { Ok '-h: short' } else { Bad '-h: short' $out }
+    Has '--help: all of it' (Run save --help) 'Examples:'
+
     Has 'missing file: an error' (Run nosuchfile) 'no such file'
     ''
     "$($script:pass) passed, $($script:fail) failed ($(& $CT -V))"

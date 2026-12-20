@@ -3,8 +3,9 @@ certlook.ps1 - show certificates, and save them in another format.
 The PowerShell version of certlook: the same commands, no openssl needed.
 Needs PowerShell 7.3 or later (Windows, macOS, Linux).
 
-  certlook.ps1 -h    the commands
-  Get-Help is not used: the help is the same text as certlook -h.
+  certlook.ps1 -h        a short help
+  certlook.ps1 --help    all of it (Get-Help is not used: the same text as
+                         certlook --help)
 
 https://github.com/krennrobert/certlook - MIT License, see LICENSE.
 #>
@@ -22,6 +23,24 @@ if ($PSVersionTable.PSVersion -lt [version]'7.3') {
 
 Add-Type -AssemblyName System.Security.Cryptography.Pkcs
 
+# Show-ShortUsage - the usage lines of the help, and a line per command.
+function Show-ShortUsage {
+    $lines = (Show-Usage) -split "`r?`n"
+    $a = [array]::IndexOf($lines, 'Usage:'); $b = [array]::IndexOf($lines, '', $a)
+    $head = $lines[0..1] + $lines[$a..($b - 1)]
+    return (($head -join "`n") + "`n" + @'
+
+  show   one line per certificate, and how they chain ("show" can be left out)
+  save   writes the certificates or the key in the format of OUT's extension
+  split  one PEM file per certificate, named after its common name
+  check  OK, WARN or CRIT per finding, and an exit status for monitoring
+
+SOURCE: a file (PEM, DER, PKCS#7, PKCS#12, a CSR or a key), - for standard
+input, HOST:PORT of a TLS server, or cert:\... of the Windows store.
+
+More: certlook.ps1 --help, https://github.com/krennrobert/certlook
+'@)
+}
 function Show-Usage {
 @'
 certlook - look at certificates, and save them in another format
@@ -75,7 +94,8 @@ monitoring; exit status 0 OK, 1 warning, 2 critical, 3 cannot read SOURCE
 All commands:
   --pass-file FILE  the PKCS#12 password from the first line of FILE
                     (otherwise it is asked for; never on the command line)
-  -h, --help        this text
+  -h                a short help
+  --help            this text
   -V, --version     the version
 
 A CA that is not in SOURCE is looked for in this computer's trust store
@@ -781,12 +801,13 @@ function Invoke-Check([string[]]$a) {
             '--days' { $k++; if ("$($a[$k])" -notmatch '^\d+$') { Stop-Certlook 'check: --days takes a number of days' }; $days = [int]$a[$k]; continue }
             '--name' { $k++; $name = "$($a[$k])"; if (-not $name) { Stop-Certlook 'check: --name takes a host name or address' }; continue }
             '--pass-file' { $k++; $script:PassFile = $a[$k]; continue }
-            { $_ -in '-h', '--help' } { Show-Usage; throw [CertlookExit]::new(0) }
+            '-h' { Show-ShortUsage; throw [CertlookExit]::new(0) }
+            '--help' { Show-Usage; throw [CertlookExit]::new(0) }
             { $_ -like '-?*' } { Stop-Certlook "check: unknown option $_" }
             default { if ($null -ne $src) { Stop-Certlook 'check: one SOURCE' }; $src = $_ }
         }
     }
-    if ($null -eq $src) { Stop-Certlook 'check needs a SOURCE (certlook -h)' }
+    if ($null -eq $src) { Stop-Certlook 'check needs a SOURCE (certlook.ps1 -h)' }
     Import-Source $src
     if ($script:Certs.Count -eq 0) { Stop-Certlook "$($src): no certificate to check" }
     Set-ChainLinks
@@ -957,12 +978,13 @@ function Invoke-Show([string[]]$a) {
             '--public' { $script:Public = $true; continue }
             '--complete' { $script:Complete = $true; continue }
             '--pass-file' { $k++; $script:PassFile = $a[$k]; continue }
-            { $_ -in '-h', '--help' } { Show-Usage; throw [CertlookExit]::new(0) }
+            '-h' { Show-ShortUsage; throw [CertlookExit]::new(0) }
+            '--help' { Show-Usage; throw [CertlookExit]::new(0) }
             { $_ -like '-?*' } { Stop-Certlook "show: unknown option $_" }
             default { if ($null -eq $src) { $src = $_ } else { $sel = $_ } }
         }
     }
-    if ($null -eq $src) { [Console]::Error.WriteLine((Show-Usage)); throw [CertlookExit]::new(2) }
+    if ($null -eq $src) { [Console]::Error.WriteLine((Show-ShortUsage)); throw [CertlookExit]::new(2) }
     Import-Source $src
     Set-ChainLinks
     if ($script:Complete) { Complete-Chain }
@@ -1037,11 +1059,13 @@ function Invoke-Save([string[]]$a) {
             '--force' { $force = $true; continue }
             '--complete' { $script:Complete = $true; continue }
             '--pass-file' { $k++; $script:PassFile = $a[$k]; continue }
+            '-h' { Show-ShortUsage; throw [CertlookExit]::new(0) }
+            '--help' { Show-Usage; throw [CertlookExit]::new(0) }
             { $_ -like '-?*' } { Stop-Certlook "save: unknown option $_" }
             default { if ($null -eq $src) { $src = $_ } elseif ($null -eq $out) { $out = $_ } else { Stop-Certlook 'save: one SOURCE and one OUT' } }
         }
     }
-    if (-not $src -or -not $out) { Stop-Certlook 'save needs SOURCE and OUT (certlook -h)' }
+    if (-not $src -or -not $out) { Stop-Certlook 'save needs SOURCE and OUT (certlook.ps1 -h)' }
     if (-not $fmt) {
         switch -Regex ($out.ToLower()) {
             '\.(pem|crt)$' { $fmt = 'pem'; break }
@@ -1124,6 +1148,8 @@ function Invoke-Split([string[]]$a) {
         switch -CaseSensitive ($a[$k]) {
             '--pass-file' { $k++; $script:PassFile = $a[$k]; continue }
             { $_ -in '-u', '--underscores' } { $under = $true; $sep = '_'; continue }
+            '-h' { Show-ShortUsage; throw [CertlookExit]::new(0) }
+            '--help' { Show-Usage; throw [CertlookExit]::new(0) }
             { $_ -like '-?*' } { Stop-Certlook "split: unknown option $_" }
             default { if ($null -eq $src) { $src = $_ } else { $dir = $_ } }
         }
@@ -1157,7 +1183,9 @@ try {
     $cmd = if ($argv.Count) { $argv[0] } else { '' }
     $rest = if ($argv.Count -gt 1) { $argv[1..($argv.Count - 1)] } else { @() }
     switch -CaseSensitive ($cmd) {
-        { $_ -in '', '-h', '--help' } { Show-Usage; if (-not $cmd) { $rc = 1 }; break }
+        '' { [Console]::Error.WriteLine((Show-ShortUsage)); $rc = 2; break }
+        '-h' { Show-ShortUsage; break }
+        '--help' { Show-Usage; break }
         { $_ -in '-V', '--version' } { "certlook $VERSION (PowerShell $($PSVersionTable.PSVersion), .NET $([Environment]::Version))"; break }
         'show' { Invoke-Show $rest; break }
         'save' { Invoke-Save $rest; break }
