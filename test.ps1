@@ -167,6 +167,91 @@ try {
     Lacks '--public: only when asked' (Run mixed.pem) 'Public root stores'
     Remove-Item Env:CERTLOOK_CCADB_FILE
 
+    # check: the exit status says it (0 OK, 1 warning, 2 critical, 3 unknown).
+    Save-Pem good.pem $server, $int, $root
+    $out = Run check good.pem --name www.example.com; $rc = $LASTEXITCODE
+    Has 'check: all OK' "$out$rc" '== OK\s*0$'
+    $out = Run check good.pem --days 500; $rc = $LASTEXITCODE
+    Has 'check: expires within --days' "$out$rc" '(?s)expires on .* in \d+ days.*== WARNING: 1 warning\(s\)\s*1$'
+    $out = Run check mixed.pem; $rc = $LASTEXITCODE
+    Has 'check: not in chain order' "$out$rc" '(?s)not in chain order \(2 > 3 > 1\).*1$'
+    $out = Run check good.pem --name other.example.com; $rc = $LASTEXITCODE
+    Has 'check: a wrong name' "$out$rc" '(?s)other\.example\.com is not a name of certificate 1 \(server\.example\.com, www\.example\.com\).*2$'
+    $out = Run check server.pem; $rc = $LASTEXITCODE
+    Has 'check: an incomplete chain' "$out$rc" '(?s)CRIT  Chain: 1 \(incomplete.*2$'
+    Save-Pem extra.pem $server, $int, $other
+    $env:CERTLOOK_CAFILE = Join-Path $D 'root.pem'
+    $out = Run check extra.pem; $rc = $LASTEXITCODE
+    Has 'check: a certificate of no chain' "$out$rc" '(?s)certificate 3 \(Other Root CA\) is not in the chain of certificate 1.*1$'
+    $env:CERTLOOK_CAFILE = Join-Path $D 'store.pem'
+    $out = Run check nosuchfile; $rc = $LASTEXITCODE
+    Has 'check: unknown' "$out$rc" '(?s)no such file.*3$'
+
+    # A wildcard, and the URL of the issuing CA (for --complete), served here.
+    $listener = [System.Net.HttpListener]::new()
+    for ($try = 0; $try -lt 5; $try++) {
+        $wp = Get-Random -Minimum 20000 -Maximum 40000
+        $listener.Prefixes.Clear(); $listener.Prefixes.Add("http://localhost:$wp/")
+        try { $listener.Start(); break } catch { }
+    }
+    $ar = [CertificateRequest]::new('CN=wild.example.net', $sk, [HashAlgorithmName]::SHA256)
+    $san = [SubjectAlternativeNameBuilder]::new(); $san.AddDnsName('*.example.net'); $san.AddIpAddress([System.Net.IPAddress]::Loopback)
+    $ar.CertificateExtensions.Add($san.Build())
+    $ar.CertificateExtensions.Add([X509BasicConstraintsExtension]::new($false, $false, 0, $false))
+    $ar.CertificateExtensions.Add([X509AuthorityKeyIdentifierExtension]::CreateFromCertificate($int, $true, $false))
+    $ar.CertificateExtensions.Add([X509AuthorityInformationAccessExtension]::new([string[]]@(), [string[]]@("http://localhost:$wp/int.der"), $false))
+    $aia = $ar.Create($int.SubjectName, [X509SignatureGenerator]::CreateForRSA($ik, [RSASignaturePadding]::Pkcs1), $now, $now.AddDays(397), [byte[]](9, 9, 9, 9))
+    Save-Pem aia.pem $aia
+    Has 'name: a wildcard' (Run check aia.pem --name a.example.net) 'a\.example\.net is one of the names'
+    Has 'name: a wildcard is one label' (Run check aia.pem --name a.b.example.net) 'a\.b\.example\.net is not a name'
+    Has 'name: an IP address' (Run check aia.pem --name 127.0.0.1) '127\.0\.0\.1 is one of the names'
+
+    $web = [powershell]::Create().AddScript({
+        param($l, [byte[]]$b)
+        while ($l.IsListening) {
+            try { $ctx = $l.GetContext() } catch { break }
+            $ctx.Response.OutputStream.Write($b, 0, $b.Length); $ctx.Response.Close()
+        }
+    }).AddArgument($listener).AddArgument($int.RawData)
+    $null = $web.BeginInvoke()
+    $env:CERTLOOK_CAFILE = Join-Path $D 'root.pem'
+    $out = Run aia.pem --complete
+    Has '--complete: the CA downloaded' $out ([regex]::Escape("Downloaded (--complete): 2 (Test Issuing CA) from http://localhost:$wp/int.der"))
+    Has '--complete: the chain complete' $out ([regex]::Escape('Chain: 1 > 2 (complete'))
+    Run save aia.pem aia-full.pem --complete | Out-Null
+    Has '--complete: save writes it' (Run aia-full.pem) '(?m)Test Issuing CA .* 2\s*$'
+    Has '--complete: only when asked' (Run aia.pem) ([regex]::Escape("can be downloaded from http://localhost:$wp/int.der (--complete does it)"))
+    $env:CERTLOOK_CAFILE = Join-Path $D 'store.pem'
+    $listener.Stop(); $listener.Close(); $web.Dispose()
+
+    # A TLS server: its name, and what it sends.
+    $tl = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $tl.Start()
+    $tp = $tl.LocalEndpoint.Port
+    $sc = [X509Certificate2]::new(([ECDsaCertificateExtensions]::CopyWithPrivateKey($server, $sk)).Export('Pfx'))
+    $extra = [X509Certificate2Collection]::new(); [void]$extra.Add($int)
+    $sctx = [System.Net.Security.SslStreamCertificateContext]::Create($sc, $extra, $true)
+    $tls = [powershell]::Create().AddScript({
+        param($tl, $sctx)
+        while ($true) {
+            try { $c = $tl.AcceptTcpClient() } catch { break }
+            try {
+                $s = [System.Net.Security.SslStream]::new($c.GetStream())
+                $o = [System.Net.Security.SslServerAuthenticationOptions]::new(); $o.ServerCertificateContext = $sctx
+                $s.AuthenticateAsServer($o); $s.Dispose()
+            } catch { }
+            $c.Dispose()
+        }
+    }).AddArgument($tl).AddArgument($sctx)
+    $null = $tls.BeginInvoke()
+    $env:CERTLOOK_CAFILE = Join-Path $D 'root.pem'
+    $out = Run "127.0.0.1:$tp"
+    Has 'server: its chain' $out ([regex]::Escape('Chain: 1 > 2 (complete'))
+    Has 'server: the name checked' $out ([regex]::Escape('Name: 127.0.0.1 is not a name of certificate 1'))
+    $out = Run check "127.0.0.1:$tp" --name server.example.com; $rc = $LASTEXITCODE
+    Has 'check server: --name' "$out$rc" '(?s)server\.example\.com is one of the names.*== OK\s*0$'
+    $env:CERTLOOK_CAFILE = Join-Path $D 'store.pem'
+    $tl.Stop(); $tls.Dispose()
+
     Has 'missing file: an error' (Run nosuchfile) 'no such file'
     ''
     "$($script:pass) passed, $($script:fail) failed ($(& $CT -V))"

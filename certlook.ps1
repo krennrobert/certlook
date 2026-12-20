@@ -78,7 +78,8 @@ Examples:
 }
 
 class CertlookExit : Exception { [int]$Code; CertlookExit([int]$c) : base('exit') { $this.Code = $c } }
-function Stop-Certlook([string]$msg) { [Console]::Error.WriteLine("certlook: $msg"); throw [CertlookExit]::new(1) }
+$script:DieStatus = 1        # check: 3
+function Stop-Certlook([string]$msg) { [Console]::Error.WriteLine("certlook: $msg"); throw [CertlookExit]::new($script:DieStatus) }
 function Write-Note([string]$msg) { [Console]::Error.WriteLine("certlook: $msg") }
 
 $script:PassFile = ''
@@ -225,6 +226,7 @@ function Read-P12([byte[]]$bytes, [string]$name) {
 }
 
 function Read-Remote([string]$hostname, [int]$port) {
+    $script:RemoteHost = $hostname
     $script:Remote = [System.Collections.Generic.List[X509Certificate2]]::new()
     $tcp = [System.Net.Sockets.TcpClient]::new()
     try {
@@ -249,6 +251,15 @@ function Read-Remote([string]$hostname, [int]$port) {
 }
 
 function Import-Source([string]$src) {
+    if ($src -match '^cert:') {
+        if (-not $script:IsWin) { Stop-Certlook "$($src): the certificate store is only on Windows" }
+        $item = Get-Item -LiteralPath $src -ErrorAction SilentlyContinue
+        if (-not $item) { Stop-Certlook "$($src): not in the certificate store" }
+        if ($item -is [X509Certificate2]) { Read-StoreCert $item $src; return }
+        foreach ($c in (Get-ChildItem -LiteralPath $src)) { if ($c -is [X509Certificate2]) { Add-Cert $c.RawData | Out-Null } }
+        if ($script:Certs.Count -eq 0) { Stop-Certlook "$($src): no certificates there" }
+        return
+    }
     if ($src -match '^https://([^/:]+)(:(\d+))?') {
         $p = 443; if ($Matches[3]) { $p = [int]$Matches[3] }
         Read-Remote $Matches[1] $p; return
@@ -592,6 +603,192 @@ function Show-Public {
 ###############################################################################
 # show
 ###############################################################################
+# Checking: the name, the chain as sent, --complete
+###############################################################################
+
+$script:RemoteHost = ''      # the host name, when SOURCE is a TLS server
+$script:Added = @{}          # Added[i]: where certificate i came from (--complete, the Windows store)
+$script:Complete = $false
+
+# Get-ChainOf N - N and the certificates above it in this source.
+function Get-ChainOf([int]$l) {
+    $out = @($l); $i = $l
+    while ($script:Parent[$i] -gt 0 -and $out -notcontains $script:Parent[$i]) { $i = $script:Parent[$i]; $out += $i }
+    return , $out
+}
+# Get-Leaf - the server or client certificate: the start of the first
+# chain, when it is no CA; else 0.
+function Get-Leaf {
+    $o = Get-Ordered @()
+    if ($o.Count -gt 0 -and -not (Test-Ca $o[0])) { return $o[0] }
+    return 0
+}
+function Get-Sans([int]$i) {
+    $r = @()
+    $e = Get-Ext (C $i) '2.5.29.17'
+    if ($e) {
+        $san = [X509SubjectAlternativeNameExtension]::new($e.RawData, $e.Critical)
+        foreach ($d in $san.EnumerateDnsNames()) { $r += "DNS:$d" }
+        foreach ($a in $san.EnumerateIPAddresses()) { $r += "IP:$a" }
+    }
+    return , $r
+}
+# Get-NameMatch N NAME - 'san' when NAME is one of its names (a wildcard
+# covers one label), 'cn' when only the CN has it and there are no SANs.
+function Get-NameMatch([int]$i, [string]$name) {
+    $want = $name.TrimEnd('.').ToLower()
+    $ip = $null; $isIp = [System.Net.IPAddress]::TryParse($want, [ref]$ip)
+    $list = Get-Sans $i
+    foreach ($s in $list) {
+        if ($s.StartsWith('IP:')) {
+            if ($isIp -and [System.Net.IPAddress]::Parse($s.Substring(3)).Equals($ip)) { return 'san' }
+        } elseif (-not $isIp) {
+            $h = $s.Substring(4).ToLower()
+            if ($h -eq $want) { return 'san' }
+            if ($h.StartsWith('*.') -and $want.Contains('.') -and $want.Substring($want.IndexOf('.') + 1) -eq $h.Substring(2)) { return 'san' }
+        }
+    }
+    if ($list.Count -eq 0 -and (SubjectCn $i).ToLower() -eq $want) { return 'cn' }
+    return ''
+}
+function Get-NameFinding([string]$name) {
+    $l = Get-Leaf
+    if (-not $l) { return "CRIT name $($name): there is no server or client certificate to check it in" }
+    switch (Get-NameMatch $l $name) {
+        'san' { return "OK   name $name is one of the names of certificate $l" }
+        'cn' { return "WARN name $name is only in the CN of certificate $l, which has no SAN: most clients look only at the SANs" }
+        default {
+            $names = (Get-Sans $l | ForEach-Object { $_ -replace '^[A-Z]*:', '' }) -join ', '
+            if (-not $names) { $names = 'no SAN' }
+            return "CRIT name $name is not a name of certificate $l ($names)"
+        }
+    }
+}
+# Get-SentFindings - the order and content of the certificates, as a
+# server sends them (or a file holds them).
+function Get-SentFindings {
+    $l = Get-Leaf
+    if (-not $l -or $script:Added.Count -gt 0) { return }
+    $c = Get-ChainOf $l
+    $want = 1..$c.Count
+    if (($c -join ' ') -ne ($want -join ' ')) {
+        if ($script:RemoteHost) { "WARN sent not in chain order ($($c -join ' > ')): clients expect the server certificate first, then each CA in turn" }
+        else { "WARN sent not in chain order ($($c -join ' > ')): save writes them in chain order" }
+    }
+    for ($i = 1; $i -le $script:Certs.Count; $i++) {
+        if ($c -notcontains $i) { "WARN sent certificate $i ($(SubjectCn $i)) is not in the chain of certificate $l" }
+    }
+    $top = $c[-1]
+    if ($script:RemoteHost -and (Test-Root $top) -and $top -ne $l) {
+        "NOTE sent the server sends the root CA ($top): clients do not need it, they have their own"
+    }
+}
+# Get-Findings DAYS NAME - every finding: OK, NOTE, WARN or CRIT, what it
+# is about (cert, chain, name, sent), and the text.
+function Get-Findings([int]$days, [string]$name) {
+    $now = [DateTime]::UtcNow
+    for ($i = 1; $i -le $script:Certs.Count; $i++) {
+        $what = "certificate $i ($(SubjectCn $i))"
+        $end = (C $i).NotAfter.ToUniversalTime(); $d = $end.ToString('yyyy-MM-dd')
+        $left = [math]::Truncate(($end - $now).TotalDays)
+        if ($end -le $now) { "CRIT cert $($what): expired on $d" }
+        elseif ($left -lt $days) { "WARN cert $($what): expires on $d, in $left days" }
+        else { "OK   cert $($what): expires on $d ($left days)" }
+        $start = (C $i).NotBefore.ToUniversalTime()
+        if ($start -gt $now) { "CRIT cert $($what): not valid before $($start.ToString('yyyy-MM-dd'))" }
+    }
+    foreach ($c in (Get-Chains)) {
+        if ($c -match '\(incomplete') { "CRIT chain $c" } else { "OK   chain $c" }
+    }
+    if (-not $name) { $name = $script:RemoteHost }
+    if ($name) { Get-NameFinding $name }
+    Get-SentFindings
+}
+
+# Complete-Chain - download the missing CA of each chain from the URL its
+# certificate names ("CA Issuers"); at most 5 CAs up.
+function Complete-Chain {
+    $seen = @{}
+    $hc = [System.Net.Http.HttpClient]::new(); $hc.Timeout = [TimeSpan]::FromSeconds(15)
+    for ($round = 0; $round -lt 5; $round++) {
+        $n0 = $script:Certs.Count
+        for ($i = 1; $i -le $n0; $i++) {
+            if ((Get-Up $i) -ne 'missing') { continue }
+            $u = "$(Get-IssuerUrl (C $i))"
+            if ($u -notmatch '^https?://' -or $seen.ContainsKey($u)) { continue }
+            $seen[$u] = 1
+            try { $b = $hc.GetByteArrayAsync($u).GetAwaiter().GetResult() }
+            catch { Write-Note "the CA of $i could not be downloaded from $u"; continue }
+            $k = $script:Certs.Count
+            $text = [Text.Encoding]::ASCII.GetString($b)
+            try { $type = [X509Certificate2]::GetCertContentType($b) } catch { $type = 'Unknown' }
+            if ($text.Contains('-----BEGIN ')) { Read-Pem $text | Out-Null }
+            elseif ($type -eq 'Cert') { Add-Cert $b | Out-Null }
+            elseif ($type -eq 'Pkcs7') { Read-P7 $b | Out-Null }
+            if ($script:Certs.Count -eq $k) { Write-Note "$($u): no certificate in what it gave"; continue }
+            for ($j = $k + 1; $j -le $script:Certs.Count; $j++) { $script:Added[$j] = "fetched $j ($(SubjectCn $j)) from $u" }
+        }
+        if ($script:Certs.Count -eq $n0) { break }
+        Set-ChainLinks
+    }
+    $hc.Dispose()
+}
+
+# Read-StoreCert - a certificate of the Windows certificate store, the
+# chain Windows builds for it, and its private key when it can be exported.
+function Read-StoreCert([X509Certificate2]$c, [string]$src) {
+    $script:Certs.Add([X509Certificate2]::new($c.RawData))
+    $ch = [X509Chain]::new()
+    $ch.ChainPolicy.RevocationMode = [X509RevocationMode]::NoCheck
+    $ch.ChainPolicy.VerificationFlags = [X509VerificationFlags]::AllFlags
+    try { [void]$ch.Build($c) } catch { }
+    for ($k = 1; $k -lt $ch.ChainElements.Count; $k++) {
+        $script:Certs.Add([X509Certificate2]::new($ch.ChainElements[$k].Certificate.RawData))
+        $n = $script:Certs.Count
+        $script:Added[$n] = "store $n ($(SubjectCn $n)): the chain Windows builds, from its certificate store"
+    }
+    $ch.Dispose()
+    if ($c.HasPrivateKey) {
+        $key = $null
+        try {
+            $key = [RSACertificateExtensions]::GetRSAPrivateKey($c)
+            if (-not $key) { $key = [ECDsaCertificateExtensions]::GetECDsaPrivateKey($c) }
+            if ($key) { [void]$key.ExportPkcs8PrivateKey(); $script:Key = $key }
+        } catch { Write-Note "$($src): its private key cannot be exported, it is left out" }
+    }
+}
+
+function Invoke-Check([string[]]$a) {
+    $script:DieStatus = 3
+    $src = $null; $days = 30; $name = ''
+    for ($k = 0; $k -lt $a.Count; $k++) {
+        switch -CaseSensitive ($a[$k]) {
+            '--days' { $k++; if ("$($a[$k])" -notmatch '^\d+$') { Stop-Certlook 'check: --days takes a number of days' }; $days = [int]$a[$k]; continue }
+            '--name' { $k++; $name = "$($a[$k])"; if (-not $name) { Stop-Certlook 'check: --name takes a host name or address' }; continue }
+            '--pass-file' { $k++; $script:PassFile = $a[$k]; continue }
+            { $_ -in '-h', '--help' } { Show-Usage; throw [CertlookExit]::new(0) }
+            { $_ -like '-?*' } { Stop-Certlook "check: unknown option $_" }
+            default { if ($null -ne $src) { Stop-Certlook 'check: one SOURCE' }; $src = $_ }
+        }
+    }
+    if ($null -eq $src) { Stop-Certlook 'check needs a SOURCE (certlook -h)' }
+    Import-Source $src
+    if ($script:Certs.Count -eq 0) { Stop-Certlook "$($src): no certificate to check" }
+    Set-ChainLinks
+    $crit = 0; $warn = 0
+    foreach ($f in (Get-Findings $days $name)) {
+        $null = $f -match '^(\S+)\s+(\S+)\s+(.*)$'
+        $lvl = $Matches[1]; $tag = $Matches[2]; $text = $Matches[3]
+        if ($tag -eq 'chain') { $text = "Chain: $text" }
+        '{0,-5} {1}' -f $lvl, $text
+        if ($lvl -eq 'CRIT') { $crit++ } elseif ($lvl -eq 'WARN') { $warn++ }
+    }
+    if ($crit) { "== CRITICAL: $crit critical, $warn warning(s)"; throw [CertlookExit]::new(2) }
+    elseif ($warn) { "== WARNING: $warn warning(s)"; throw [CertlookExit]::new(1) }
+    else { '== OK' }
+}
+
+###############################################################################
 
 function Get-Spki($k) { return [Convert]::ToBase64String($k.ExportSubjectPublicKeyInfo()) }
 function Get-KeyMatches {
@@ -634,8 +831,25 @@ function Show-Overview {
             $up = Get-Up $i; $ups += $up
             ' {0,2}  {1,-12} {2,-10} {3,6}  {4,-34} {5,-28} {6}' -f $i, (Get-Kind $i), $end.ToString('yyyy-MM-dd'), $days, (Trunc (SubjectCn $i) 34), (Trunc (IssuerCn $i) 28), $up
         }
+        # One chain: where it starts and ends. A server: whether the name is
+        # in its certificate, and what it sends that it should not.
         $c = Get-Chains
-        if ($n -gt 1 -and $c.Count -eq 1) { ''; " Chain: $($c[0])" }
+        $chain = if ($n -gt 1 -and $c.Count -eq 1) { $c[0] } else { '' }
+        $notes = @()
+        if ($script:RemoteHost) { $notes += Get-NameFinding $script:RemoteHost }
+        $notes += @(Get-SentFindings)
+        for ($i = 1; $i -le $n; $i++) { if ($script:Added.ContainsKey($i)) { $notes += "OK $($script:Added[$i])" } }
+        if ($chain -or $notes) { '' }
+        if ($chain) { " Chain: $chain" }
+        foreach ($f in $notes) {
+            $null = $f -match '^(\S+)\s+(\S+)\s+(.*)$'
+            switch ($Matches[2]) {
+                'name' { " Name: $($Matches[3])" }
+                'fetched' { " Downloaded (--complete): $($Matches[3])" }
+                'store' { " Added: $($Matches[3])" }
+                default { " Note: $($Matches[3])" }
+            }
+        }
         if ($ups -contains 'trust store' -or $ups -contains 'missing') {
             ''
             if ($ups -contains 'trust store') { " trust store: its CA is not in this source, but in this computer's trust store ($(Get-StoreWhere))." }
@@ -645,7 +859,7 @@ function Show-Overview {
                 for ($i = 1; $i -le $n; $i++) {
                     if ($ups[$i - 1] -ne 'missing') { continue }
                     $u = Get-IssuerUrl (C $i)
-                    if ($u) { "   The CA of $i ($(IssuerCn $i)) can be downloaded from $u" }
+                    if ($u) { "   The CA of $i ($(IssuerCn $i)) can be downloaded from $u (--complete does it)" }
                 }
             }
         }
@@ -726,6 +940,7 @@ function Invoke-Show([string[]]$a) {
             '--text' { $mode = 'text'; continue }
             '--pem' { $mode = 'pem'; continue }
             '--public' { $script:Public = $true; continue }
+            '--complete' { $script:Complete = $true; continue }
             '--pass-file' { $k++; $script:PassFile = $a[$k]; continue }
             { $_ -in '-h', '--help' } { Show-Usage; throw [CertlookExit]::new(0) }
             { $_ -like '-?*' } { Stop-Certlook "show: unknown option $_" }
@@ -735,6 +950,7 @@ function Invoke-Show([string[]]$a) {
     if ($null -eq $src) { [Console]::Error.WriteLine((Show-Usage)); throw [CertlookExit]::new(2) }
     Import-Source $src
     Set-ChainLinks
+    if ($script:Complete) { Complete-Chain }
     if (-not $sel -and $mode -eq 'summary') { Show-Overview; return }
     if (-not $sel) { $sel = 'all' }
     foreach ($i in (Get-Selection $sel)) {
@@ -804,6 +1020,7 @@ function Invoke-Save([string[]]$a) {
             '--no-root' { $noroot = $true; continue }
             '--legacy' { $legacy = $true; continue }
             '--force' { $force = $true; continue }
+            '--complete' { $script:Complete = $true; continue }
             '--pass-file' { $k++; $script:PassFile = $a[$k]; continue }
             { $_ -like '-?*' } { Stop-Certlook "save: unknown option $_" }
             default { if ($null -eq $src) { $src = $_ } elseif ($null -eq $out) { $out = $_ } else { Stop-Certlook 'save: one SOURCE and one OUT' } }
@@ -829,6 +1046,10 @@ function Invoke-Save([string[]]$a) {
         $script:Key = $k
     }
     Set-ChainLinks
+    if ($script:Complete) {
+        $n0 = $script:Certs.Count; Complete-Chain
+        if ($script:Certs.Count -gt $n0) { Write-Note "downloaded $($script:Certs.Count - $n0) CA certificate(s) to complete the chain (--complete)" }
+    }
 
     if ($fmt -eq 'key') {
         if (-not $script:Key) { Stop-Certlook "no unencrypted private key in $src" }
@@ -925,6 +1146,7 @@ try {
         { $_ -in '-V', '--version' } { "certlook $VERSION (PowerShell $($PSVersionTable.PSVersion), .NET $([Environment]::Version))"; break }
         'show' { Invoke-Show $rest; break }
         'save' { Invoke-Save $rest; break }
+        'check' { Invoke-Check $rest; break }
         'split' { Invoke-Split $rest; break }
         default { Invoke-Show $argv }
     }
