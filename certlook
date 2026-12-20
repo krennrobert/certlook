@@ -60,7 +60,7 @@ Examples:
 EOF
 }
 
-die()  { echo "certlook: $*" >&2; exit 1; }
+die()  { echo "certlook: $*" >&2; exit "${DIE_STATUS:-1}"; }
 note() { echo "certlook: $*" >&2; }
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
@@ -155,6 +155,7 @@ read_p12() {    # FILE
 
 read_remote() { # HOST:PORT
     local host="${1%:*}" port="${1##*:}" to=""
+    REMOTE="$host"
     command -v timeout >/dev/null 2>&1 && to="timeout 15"
     # shellcheck disable=SC2086
     $to "$OPENSSL" s_client -connect "${host}:${port}" -servername "$host" -showcerts \
@@ -380,10 +381,11 @@ issuer_url() { ossl x509 -in "$(cf "$1")" -noout -text | sed -n 's/^ *CA Issuers
 
 # The Common CA Database (ccadb.org): every CA certificate of the public
 # root programs, with its status in each (Apple, Chrome, Microsoft,
-# Chrome). One CSV file; kept CCADB_DAYS days in the cache.
+# Mozilla). One CSV file; kept CCADB_DAYS days in the cache.
 CCADB_URL="${CERTLOOK_CCADB_URL:-https://ccadb.my.salesforce-sites.com/ccadb/AllCertificateRecordsCSVFormatV5}"
 CCADB_DAYS=7
 PUBLIC=0        # --public
+COMPLETE=0      # --complete
 
 # ccadb_file - the CCADB list (printed), downloaded when it is missing or
 # older than CCADB_DAYS days; an older copy when the download fails.
@@ -498,13 +500,146 @@ key_matches() { # KEYFILE - the numbers of the certificates it belongs to
 }
 
 ###############################################################################
+# Checking: the name, the chain as sent, --complete
+###############################################################################
+
+REMOTE=""       # the host name, when SOURCE is a TLS server
+FETCHED=()      # FETCHED[i]: the URL certificate i was downloaded from (--complete)
+
+# chain_of N - N and the certificates above it in this source: "1 2 3".
+chain_of() {
+    local i="$1" s=" $1 " out="$1"
+    while (( PARENT[i] > 0 )) && [[ "$s" != *" ${PARENT[i]} "* ]]; do
+        i=${PARENT[i]}; s="${s}${i} "; out="${out} ${i}"
+    done
+    echo "$out"
+}
+# leaf - the server or client certificate: the start of the first chain,
+# when it is no CA.
+leaf() {
+    local n; n="$(ordered)"; n="${n%% *}"
+    [[ -n "$n" ]] && ! is_ca "$n" && echo "$n"
+}
+# sans N - the names of certificate N, one per line: DNS:... or IP:...
+sans() {
+    ossl x509 -in "$(cf "$1")" -noout -text > "$T/san.txt"
+    ext "$T/san.txt" "Subject Alternative Name" | tr ',' '\n' \
+        | sed 's/^ *//; s/^IP Address:/IP:/' | grep -E '^(DNS|IP):'
+}
+# name_match N NAME - "san" when NAME is one of its names (a wildcard
+# covers one label), "cn" when only the CN has it and there are no SANs.
+name_match() {
+    local want s h ip=0 list
+    want="$(lower "${2%.}")"
+    [[ "$want" =~ ^[0-9.]+$ || "$want" == *:* ]] && ip=1
+    list="$(sans "$1")"
+    while IFS= read -r s; do
+        case "$s" in
+            IP:*)  (( ip )) && [[ "$(lower "${s#IP:}")" == "$want" ]] && { echo san; return; } ;;
+            DNS:*) (( ip )) && continue
+                   h="$(lower "${s#DNS:}")"
+                   [[ "$h" == "$want" ]] && { echo san; return; }
+                   [[ "$h" == "*."* && "$want" == *.* && "${want#*.}" == "${h#\*.}" ]] && { echo san; return; } ;;
+        esac
+    done <<< "$list"
+    [[ -z "$list" && "$(lower "$(dn_cn "$(subject "$1")")")" == "$want" ]] && echo cn
+    return 0
+}
+# name_finding NAME - one finding about NAME and the server or client
+# certificate.
+name_finding() {
+    local l names
+    l="$(leaf)"
+    [[ -n "$l" ]] || { echo "CRIT name ${1}: there is no server or client certificate to check it in"; return; }
+    case "$(name_match "$l" "$1")" in
+        san) echo "OK   name ${1} is one of the names of certificate ${l}" ;;
+        cn)  echo "WARN name ${1} is only in the CN of certificate ${l}, which has no SAN: most clients look only at the SANs" ;;
+        *)   names="$(sans "$l" | sed 's/^[A-Z]*://' | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')"
+             echo "CRIT name ${1} is not a name of certificate ${l} (${names:-no SAN})" ;;
+    esac
+}
+# sent_findings - the order and content of the certificates, as a server
+# sends them (or a file holds them): the server or client certificate
+# first, then each CA in turn, nothing else.
+sent_findings() {
+    local l c n i want="" k=0 top
+    l="$(leaf)"; [[ -n "$l" ]] || return 0
+    c="$(chain_of "$l")"
+    for n in $c; do k=$((k + 1)); want="${want}${want:+ }${k}"; done
+    [[ -n "${FETCHED[*]:-}" ]] && return 0
+    if [[ "$c" != "$want" ]]; then
+        if [[ -n "$REMOTE" ]]; then echo "WARN sent not in chain order (${c// / > }): clients expect the server certificate first, then each CA in turn"
+        else echo "WARN sent not in chain order (${c// / > }): save writes them in chain order"; fi
+    fi
+    for (( i = 1; i <= NCERT; i++ )); do
+        [[ " $c " == *" $i "* ]] || echo "WARN sent certificate ${i} ($(dn_cn "$(subject "$i")")) is not in the chain of certificate ${l}"
+    done
+    top="${c##* }"
+    [[ -n "$REMOTE" ]] && is_root "$top" && (( top != l )) \
+        && echo "NOTE sent the server sends the root CA (${top}): clients do not need it, they have their own"
+    return 0
+}
+# findings DAYS NAME - every finding, one per line: OK, NOTE, WARN or CRIT,
+# what it is about (cert, chain, name, sent), and the text.
+findings() {
+    local days="$1" name="$2" now i e d left what c
+    now="$(date -u +%s)"
+    for (( i = 1; i <= NCERT; i++ )); do
+        what="certificate ${i} ($(dn_cn "$(subject "$i")"))"
+        read -r e d <<< "$(date_of enddate "$i")"
+        left=$(( (e - now) / 86400 ))
+        if (( e <= now )); then echo "CRIT cert ${what}: expired on ${d}"
+        elif (( left < days )); then echo "WARN cert ${what}: expires on ${d}, in ${left} days"
+        else echo "OK   cert ${what}: expires on ${d} (${left} days)"; fi
+        read -r e d <<< "$(date_of startdate "$i")"
+        (( e > now )) && echo "CRIT cert ${what}: not valid before ${d}"
+    done
+    while IFS= read -r c; do
+        case "$c" in
+            *"(incomplete"*) echo "CRIT chain ${c}" ;;
+            ?*) echo "OK   chain ${c}" ;;
+        esac
+    done < <(chains)
+    [[ -z "$name" ]] && name="$REMOTE"
+    [[ -z "$name" ]] || name_finding "$name"
+    sent_findings
+}
+
+# complete - download the missing CA of each chain from the URL its
+# certificate names ("CA Issuers"), until the chain ends at a root CA or
+# in the trust store; at most 5 CAs up.
+complete() {
+    local round i u f n0 k seen=" "
+    command -v curl >/dev/null 2>&1 || die "--complete needs curl"
+    for (( round = 0; round < 5; round++ )); do
+        n0=$NCERT
+        for (( i = 1; i <= n0; i++ )); do
+            [[ "$(up_of "$i")" == missing ]] || continue
+            u="$(issuer_url "$i")"
+            [[ "$u" == http://* || "$u" == https://* ]] || continue
+            [[ "$seen" == *" $u "* ]] && continue
+            seen="${seen}${u} "
+            f="$T/aia-${round}-${i}"
+            curl -fsSL --max-time 15 -o "$f" "$u" 2>/dev/null || { note "the CA of ${i} could not be downloaded from ${u}"; continue; }
+            k=$NCERT
+            add_cert "$f" DER || add_cert "$f" \
+                || { ossl pkcs7 -inform DER -in "$f" -print_certs -out "${f}.pem" 2>/dev/null && read_pem "${f}.pem"; } \
+                || { note "${u}: no certificate in what it gave"; continue; }
+            for (( k = k + 1; k <= NCERT; k++ )); do FETCHED[k]="$u"; done
+        done
+        (( NCERT > n0 )) || break
+        chain_links
+    done
+}
+
+###############################################################################
 # show
 ###############################################################################
 
 row() { printf '  %-12s %s\n' "$1:" "$2"; }
 
 show_overview() {
-    local i e d now days cn is up c legend=" "
+    local i e d now days cn is up c notes lvl tag text legend=" "
     now="$(date -u +%s)"
     if (( NCERT > 0 )); then
         printf ' %2s  %-12s %-10s %6s  %-34s %-28s %s\n' "#" Type Expires Days Subject Issuer "Signed by"
@@ -518,8 +653,22 @@ show_overview() {
             printf ' %2d  %-12s %-10s %6s  %-34s %-28s %s\n' "$i" "$(kind "$i")" "$d" "$days" "$cn" "$is" "$up"
         done
         # One chain: say where it starts and ends (a bundle of CAs: nothing).
-        c="$(chains)"
-        if (( NCERT > 1 )) && [[ "$c" != *$'\n'* ]]; then echo; echo " Chain: ${c}"; fi
+        # A server: whether the name is in its certificate, and what it
+        # sends that it should not (a file: the order and the extras).
+        c="$(chains)"; (( NCERT > 1 )) && [[ "$c" != *$'\n'* ]] || c=""
+        notes="$( { [[ -z "$REMOTE" ]] || name_finding "$REMOTE"; sent_findings; } )"
+        for (( i = 1; i <= NCERT; i++ )); do
+            [[ -z "${FETCHED[i]:-}" ]] || notes="${notes}${notes:+$'\n'}OK fetched ${i} ($(dn_cn "$(subject "$i")")) from ${FETCHED[i]}"
+        done
+        [[ -z "$c$notes" ]] || echo
+        [[ -z "$c" ]] || echo " Chain: ${c}"
+        [[ -z "$notes" ]] || while read -r lvl tag text; do
+            case "$tag" in
+                name)    echo " Name: ${text}" ;;
+                fetched) echo " Downloaded (--complete): ${text}" ;;
+                *)       echo " Note: ${text}" ;;
+            esac
+        done <<< "$notes"
         # What the words of the last column mean, when they are there.
         if [[ "$legend" == *" trust_store "* || "$legend" == *" missing "* ]]; then
             echo
@@ -533,7 +682,7 @@ show_overview() {
                 for (( i = 1; i <= NCERT; i++ )); do
                     [[ "$(up_of "$i")" == missing ]] || continue
                     c="$(issuer_url "$i")"
-                    [[ -z "$c" ]] || echo "   The CA of ${i} ($(dn_cn "$(issuer "$i")")) can be downloaded from ${c}"
+                    [[ -z "$c" ]] || echo "   The CA of ${i} ($(dn_cn "$(issuer "$i")")) can be downloaded from ${c} (--complete does it)"
                 done
             fi
         fi
@@ -599,6 +748,7 @@ cmd_show() {
             --text) mode=text ;;
             --pem)  mode=pem ;;
             --public) PUBLIC=1 ;;
+            --complete) COMPLETE=1 ;;
             --pass-file) PASS_FILE="${2:-}"; shift ;;
             -h|--help) usage; exit 0 ;;
             -?*) die "show: unknown option $1" ;;
@@ -609,6 +759,7 @@ cmd_show() {
     [[ -n "$src" ]] || { usage >&2; exit 2; }
     load "$src"
     chain_links
+    (( COMPLETE )) && complete
     if [[ -z "$sel" && "$mode" == summary ]]; then
         show_overview; return
     fi
@@ -640,6 +791,7 @@ cmd_save() {
             --no-root) norot=1 ;;
             --legacy) legacy=1 ;;
             --force) force=1 ;;
+            --complete) COMPLETE=1 ;;
             --pass-file) PASS_FILE="${2:-}"; shift ;;
             -?*) die "save: unknown option $1" ;;
             *) if [[ -z "$src" ]]; then src="$1"; elif [[ -z "$out" ]]; then out="$1"; else die "save: one SOURCE and one OUT"; fi ;;
@@ -658,6 +810,10 @@ cmd_save() {
     load "$src"
     [[ -z "$keyf" ]] || { KEY="$T/given.key"; ossl pkey -in "$keyf" -out "$KEY" || die "${keyf}: not a readable private key"; }
     chain_links
+    if (( COMPLETE )); then
+        n=$NCERT; complete
+        (( NCERT == n )) || note "downloaded $((NCERT - n)) CA certificate(s) to complete the chain (--complete)"
+    fi
 
     if [[ "$fmt" == key ]]; then
         [[ -n "$KEY" ]] || die "no unencrypted private key in ${src}"
@@ -705,6 +861,34 @@ cmd_save() {
     note "saved ${out} (${fmt}): ${what}"
 }
 
+cmd_check() {
+    local src="" days=30 name="" lvl tag text crit=0 warn=0
+    DIE_STATUS=3
+    while (( $# > 0 )); do
+        case "$1" in
+            --days) days="${2:-}"; shift; [[ "$days" =~ ^[0-9]+$ ]] || die "check: --days takes a number of days" ;;
+            --name) name="${2:-}"; shift; [[ -n "$name" ]] || die "check: --name takes a host name or address" ;;
+            --pass-file) PASS_FILE="${2:-}"; shift ;;
+            -h|--help) usage; exit 0 ;;
+            -?*) die "check: unknown option $1" ;;
+            *) [[ -z "$src" ]] || die "check: one SOURCE"; src="$1" ;;
+        esac
+        shift
+    done
+    [[ -n "$src" ]] || die "check needs a SOURCE (certlook -h)"
+    load "$src"
+    (( NCERT > 0 )) || die "${src}: no certificate to check"
+    chain_links
+    while read -r lvl tag text; do
+        [[ "$tag" == chain ]] && text="Chain: ${text}"
+        printf '%-5s %s\n' "$lvl" "$text"
+        case "$lvl" in CRIT) crit=$((crit + 1)) ;; WARN) warn=$((warn + 1)) ;; esac
+    done < <(findings "$days" "$name")
+    if (( crit )); then echo "== CRITICAL: ${crit} critical, ${warn} warning(s)"; exit 2
+    elif (( warn )); then echo "== WARNING: ${warn} warning(s)"; exit 1
+    else echo "== OK"; fi
+}
+
 cmd_split() {
     local src="" dir="." i name f under=0 sep=" "
     while (( $# > 0 )); do
@@ -738,6 +922,7 @@ case "${1:-}" in
     -V|--version) echo "certlook ${VERSION} ($("$OPENSSL" version))" ;;
     show)  shift; cmd_show "$@" ;;
     save)  shift; cmd_save "$@" ;;
+    check) shift; cmd_check "$@" ;;
     split) shift; cmd_split "$@" ;;
     *)     cmd_show "$@" ;;
 esac

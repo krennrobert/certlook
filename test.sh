@@ -11,6 +11,7 @@ cd "$D" || exit 1
 pass=0 fail=0
 ok()  { echo "ok    $1"; pass=$((pass + 1)); }
 bad() { echo "FAIL  $1"; [[ -n "${2:-}" ]] && printf '%s\n' "$2" | sed 's/^/      /'; fail=$((fail + 1)); }
+flat() { printf '%s' "$1" | tr '\n' ' '; }
 has() { if printf '%s' "$2" | grep -q -- "$3"; then ok "$1"; else bad "$1" "$2"; fi; }
 
 # A root, an intermediate and a server certificate.
@@ -151,6 +152,73 @@ has "--public: the root from the store"   "$out" "Test Root CA (the CA of 1, fro
 out="$("$CT" mixed.pem 2>&1)"
 case "$out" in *"Public root stores"*) bad "--public: only when asked" "$out" ;; *) ok "--public: only when asked" ;; esac
 unset CERTLOOK_CCADB_FILE
+
+# check: the exit status says it (0 OK, 1 warning, 2 critical, 3 unknown).
+cat server.pem int.pem root.pem > good.pem
+out="$("$CT" check good.pem --name www.example.com 2>&1)"; rc=$?
+has "check: all OK"                       "$(flat "$out")$rc" "== OK0$"
+out="$("$CT" check good.pem --days 500 2>&1)"; rc=$?
+has "check: expires within --days"        "$(flat "$out")$rc" "expires on .* in [0-9]* days.*== WARNING: 1 warning(s)1$"
+out="$("$CT" check mixed.pem 2>&1)"; rc=$?
+has "check: not in chain order"           "$(flat "$out")$rc" "not in chain order (2 > 3 > 1).*1$"
+out="$("$CT" check good.pem --name other.example.com 2>&1)"; rc=$?
+has "check: a wrong name"                 "$(flat "$out")$rc" "other.example.com is not a name of certificate 1 (server.example.com, www.example.com).*2$"
+out="$("$CT" check server.pem 2>&1)"; rc=$?
+has "check: an incomplete chain"          "$(flat "$out")$rc" "CRIT  Chain: 1 (incomplete.*2$"
+cat server.pem int.pem other-root.pem > extra.pem
+out="$(CERTLOOK_CAFILE="$D/root.pem" "$CT" check extra.pem 2>&1)"; rc=$?
+has "check: a certificate of no chain"    "$(flat "$out")$rc" "certificate 3 (Other Root CA) is not in the chain of certificate 1.*1$"
+out="$("$CT" check nosuchfile 2>&1)"; rc=$?
+has "check: unknown"                      "$(flat "$out")$rc" "no such file.*3$"
+
+# A wildcard, and the URL of the issuing CA (for --complete).
+cat >> ext.cnf <<'EOF2'
+[aia]
+basicConstraints = CA:FALSE
+subjectAltName = DNS:*.example.net, IP:127.0.0.1
+authorityInfoAccess = caIssuers;URI:http://127.0.0.1:${ENV::WWW_PORT}/int.der
+EOF2
+WWW_PORT=$((20000 + RANDOM % 20000)); export WWW_PORT
+$O req -new -key server.key -out aia.csr -subj "/CN=wild.example.net" 2>/dev/null
+$O x509 -req -in aia.csr -CA int.pem -CAkey int.key -CAcreateserial -out aia.pem -days 397 -extfile ext.cnf -extensions aia 2>/dev/null
+out="$("$CT" check aia.pem --name a.example.net 2>&1)"
+has "name: a wildcard"                    "$out" "a.example.net is one of the names"
+out="$("$CT" check aia.pem --name a.b.example.net 2>&1)"
+has "name: a wildcard is one label"       "$out" "a.b.example.net is not a name"
+out="$("$CT" check aia.pem --name 127.0.0.1 2>&1)"
+has "name: an IP address"                 "$out" "127.0.0.1 is one of the names"
+
+if command -v python3 >/dev/null 2>&1; then
+    mkdir www; $O x509 -in int.pem -outform DER -out www/int.der
+    (cd www && exec python3 -m http.server "$WWW_PORT" --bind 127.0.0.1 >/dev/null 2>&1) & www=$!
+    for i in 1 2 3 4 5 6 7 8 9 10; do curl -fs -o /dev/null "http://127.0.0.1:${WWW_PORT}/int.der" && break; sleep 0.5; done
+    out="$(CERTLOOK_CAFILE="$D/root.pem" "$CT" aia.pem --complete 2>&1)"
+    has "--complete: the CA downloaded"   "$out" "Downloaded (--complete): 2 (Test Issuing CA) from http://127.0.0.1"
+    has "--complete: the chain complete"  "$out" "Chain: 1 > 2 (complete"
+    CERTLOOK_CAFILE="$D/root.pem" "$CT" save aia.pem aia-full.pem --complete 2>/dev/null
+    out="$("$CT" aia-full.pem 2>&1)"
+    has "--complete: save writes it"      "$out" "Test Issuing CA .* 2$"
+    out="$("$CT" aia.pem 2>&1)"
+    has "--complete: only when asked"     "$out" "can be downloaded from http://127.0.0.1:${WWW_PORT}/int.der (--complete does it)"
+    kill "$www" 2>/dev/null; wait "$www" 2>/dev/null
+else
+    ok "--complete: skipped (no python3 for a web server)"
+fi
+
+# A TLS server: its name, and what it sends.
+TLS_PORT=$((20000 + RANDOM % 20000))
+cat int.pem root.pem > sent.pem
+$O s_server -accept "$TLS_PORT" -cert server.pem -key server.key -cert_chain sent.pem -quiet </dev/null >/dev/null 2>&1 & srv=$!
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    "$CT" "127.0.0.1:${TLS_PORT}" >/dev/null 2>&1 && break; sleep 0.5
+done
+out="$("$CT" "127.0.0.1:${TLS_PORT}" 2>&1)"
+has "server: its chain"                   "$out" "Chain: 1 > 2 > 3 (complete"
+has "server: the name checked"            "$out" "Name: 127.0.0.1 is not a name of certificate 1"
+has "server: the root sent"               "$out" "Note: the server sends the root CA (3)"
+out="$("$CT" check "127.0.0.1:${TLS_PORT}" --name server.example.com 2>&1)"; rc=$?
+has "check server: --name, root a note"   "$(flat "$out")$rc" "server.example.com is one of the names.*NOTE  the server sends the root CA.*== OK0$"
+kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null
 
 out="$("$CT" nosuchfile 2>&1)"; rc=$?
 has "missing file: an error"              "$out$rc" "no such file"
