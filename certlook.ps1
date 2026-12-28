@@ -435,15 +435,16 @@ function Test-Signature([X509Certificate2]$by, [X509Certificate2]$c) {
     return $null
 }
 
-# Test-Signs J I - certificate J signed certificate I. The signature is
-# checked; where .NET cannot (Ed25519, ...): the name and key identifiers.
-function Test-Signs([int]$j, [int]$i) {
-    if (-not [Linq.Enumerable]::SequenceEqual([byte[]](C $j).SubjectName.RawData, [byte[]](C $i).IssuerName.RawData)) { return $false }
-    $v = Test-Signature (C $j) (C $i)
+# Test-SignedBy ISSUER CERT - ISSUER signed CERT. The signature is checked;
+# where .NET cannot (Ed25519, ...): the name and key identifiers.
+function Test-SignedBy([X509Certificate2]$by, [X509Certificate2]$c) {
+    if (-not [Linq.Enumerable]::SequenceEqual([byte[]]$by.SubjectName.RawData, [byte[]]$c.IssuerName.RawData)) { return $false }
+    $v = Test-Signature $by $c
     if ($null -ne $v) { return $v }
-    $a = Get-KeyId (C $i) 'aki'; $k = Get-KeyId (C $j) 'ski'
+    $a = Get-KeyId $c 'aki'; $k = Get-KeyId $by 'ski'
     return (-not $a -or -not $k -or $a -eq $k)
 }
+function Test-Signs([int]$j, [int]$i) { return (Test-SignedBy (C $j) (C $i)) }
 
 $script:Parent = @{}
 function Set-ChainLinks {
@@ -526,18 +527,31 @@ function Get-StoreChain([X509Certificate2]$c) {
     if ($script:StoreChain.ContainsKey($c.Thumbprint)) { return , $script:StoreChain[$c.Thumbprint] }
     $r = @()
     if (Test-HaveStore) {
-        $ch = [X509Chain]::new()
-        $p = $ch.ChainPolicy
-        $p.RevocationMode = [X509RevocationMode]::NoCheck
-        $p.DisableCertificateDownloads = $true
-        $p.VerificationFlags = [X509VerificationFlags]::AllFlags
+        $cur = $c
         if ($script:StoreFile -is [X509Certificate2Collection]) {
-            $p.TrustMode = [X509ChainTrustMode]::CustomRootTrust
-            $p.CustomTrustStore.AddRange($script:StoreFile)
+            # Only that file: X509Chain on Windows also takes the CAs Windows
+            # has kept from earlier.
+            while ($r.Count -lt 10 -and -not (Test-SignedBy $cur $cur)) {
+                $up = $null
+                foreach ($s in $script:StoreFile) { if (Test-SignedBy $s $cur) { $up = $s; break } }
+                if (-not $up) { break }
+                $r += $up; $cur = $up
+            }
+        } else {
+            $ch = [X509Chain]::new()
+            $p = $ch.ChainPolicy
+            $p.RevocationMode = [X509RevocationMode]::NoCheck
+            $p.DisableCertificateDownloads = $true
+            $p.VerificationFlags = [X509VerificationFlags]::AllFlags
+            try { [void]$ch.Build($c) } catch { }
+            for ($k = 1; $k -lt $ch.ChainElements.Count; $k++) {
+                # Windows can give a CA with the right name and another key.
+                $up = $ch.ChainElements[$k].Certificate
+                if (-not (Test-SignedBy $up $cur)) { break }
+                $r += $up; $cur = $up
+            }
+            $ch.Dispose()
         }
-        try { [void]$ch.Build($c) } catch { }
-        for ($k = 1; $k -lt $ch.ChainElements.Count; $k++) { $r += $ch.ChainElements[$k].Certificate }
-        $ch.Dispose()
     }
     $script:StoreChain[$c.Thumbprint] = $r
     return , $r

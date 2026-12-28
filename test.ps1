@@ -29,11 +29,17 @@ function RunIn([string[]]$lines) {
 function Save-Pem([string]$file, [X509Certificate2[]]$certs) {
     Set-Content -LiteralPath $file -Value (($certs | ForEach-Object { $_.ExportCertificatePem() }) -join "`n") -NoNewline
 }
-# Set-UserCa Add|Remove CERT - in the user's intermediate CAs (Windows).
-function Set-UserCa([string]$do, [X509Certificate2]$c) {
+# The intermediate CAs Windows keeps. Remove-KeptCa: also those of the
+# computer, where .NET puts them for an administrator.
+function Add-KeptCa([X509Certificate2]$c) {
     $s = [X509Store]::new([StoreName]::CertificateAuthority, [StoreLocation]::CurrentUser)
-    $s.Open([OpenFlags]::ReadWrite)
-    try { $s.$do([X509Certificate2]::new($c.RawData)) } finally { $s.Dispose() }
+    try { $s.Open([OpenFlags]::ReadWrite); $s.Add([X509Certificate2]::new($c.RawData)) } finally { $s.Dispose() }
+}
+function Remove-KeptCa([X509Certificate2]$c) {
+    foreach ($where in 'LocalMachine', 'CurrentUser') {
+        $s = [X509Store]::new([StoreName]::CertificateAuthority, [StoreLocation]$where)
+        try { $s.Open([OpenFlags]::ReadWrite); $s.Remove([X509Certificate2]::new($c.RawData)) } catch { } finally { $s.Dispose() }
+    }
 }
 
 $int = $null; $fake = $null
@@ -129,16 +135,16 @@ try {
     if ($IsWindows) {
         # Windows keeps the CAs it has seen, and finds them for any chain.
         $env:CERTLOOK_CAFILE = Join-Path $D 'store.pem'
-        Set-UserCa Add $fake
+        Add-KeptCa $fake
         Has 'Windows store: another key, not in CERTLOOK_CAFILE' (Run server.pem) 'Test Issuing CA              missing'
         Remove-Item Env:CERTLOOK_CAFILE
         Has 'Windows store: the name of the CA, another key' (Run server.pem) 'Test Issuing CA              missing'
         $env:CERTLOOK_CAFILE = Join-Path $D 'store.pem'
-        Set-UserCa Add $int
+        Add-KeptCa $int
         Has 'Windows store: not used with CERTLOOK_CAFILE' (Run server.pem) 'Test Issuing CA              missing'
         Remove-Item Env:CERTLOOK_CAFILE
         Has 'Windows store: used without it' (Run server.pem) 'Test Issuing CA              trust store'
-        Set-UserCa Remove $fake; Set-UserCa Remove $int
+        Remove-KeptCa $fake; Remove-KeptCa $int
     }
     $env:CERTLOOK_CAFILE = Join-Path $D 'pw'
     Has 'no trust store: said so' (Run noroot.pem) 'no trust store was found on this computer'
@@ -293,6 +299,9 @@ try {
         Has 'cert: a whole store' (Run 'cert:\LocalMachine\Root') 'root CA'
         $tp = (Get-ChildItem cert:\LocalMachine\Root | Select-Object -First 1).Thumbprint
         Has 'cert: one certificate' (Run "cert:\LocalMachine\Root\$tp") '(?m)^\s+1\s+root CA'
+        Remove-KeptCa $int      # .NET put it there for the TLS server above
+        $left = @(Get-ChildItem cert:\CurrentUser\CA, cert:\LocalMachine\CA | Where-Object Thumbprint -In $int.Thumbprint, $fake.Thumbprint)
+        if ($left.Count -eq 0) { Ok 'Windows store: no test CA left in it' } else { Bad 'Windows store: no test CA left in it' ($left | Out-String) }
         Has 'cert: not there' (Run 'cert:\LocalMachine\My\0000') 'not in the certificate store'
     } else {
         Has 'cert: only on Windows' (Run 'cert:\LocalMachine\Root') 'the certificate store is only on Windows'
@@ -306,8 +315,8 @@ try {
     ''
     "$($script:pass) passed, $($script:fail) failed ($(& $CT -V))"
 } finally {
-    # .NET leaves the intermediate CA of the TLS server in the user's store.
-    if ($IsWindows) { foreach ($c in $int, $fake) { if ($c) { Set-UserCa Remove $c } } }
+    # .NET keeps the intermediate CA of the TLS server in the Windows store.
+    if ($IsWindows) { foreach ($c in $int, $fake) { if ($c) { Remove-KeptCa $c } } }
     Pop-Location
     Remove-Item -Recurse -Force $D -ErrorAction SilentlyContinue
     Remove-Item Env:CERTLOOK_CAFILE -ErrorAction SilentlyContinue

@@ -27,6 +27,11 @@ by command, and examples by task. "The certificate" is now "the server or
 client certificate" where that is meant, and the root stores are always
 listed as Apple, Chrome, Microsoft, Mozilla.
 
+**Fixed:** `certlook.ps1` on Windows could say `trust store` for a CA that
+is not in the file of `CERTLOOK_CAFILE`, or for another CA with the same
+name: Windows keeps the CAs it has seen, and offers them for any chain. Now
+only that file counts, and the CA must have signed the certificate.
+
 **Fixed:** `--public` was missing from the help's first line and from the
 man page's SYNOPSIS, which now also lists `--pass-file`.
 
