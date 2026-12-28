@@ -3,7 +3,7 @@
 certlook is a small tool to look at certificates and save them in another
 format, without remembering openssl's options. It is public on GitHub:
 https://github.com/krennrobert/certlook (MIT). Two
-versions with the same commands, options and output:
+versions with the same commands and options, and similar output:
 
 - `certlook`: one bash script that runs openssl (Linux, macOS, Git Bash on
   Windows).
@@ -21,8 +21,8 @@ section of CHANGELOG.md: they say what certlook does today.
   Propose a feature before building it, with what it costs.
 - **Both versions move together.** Every feature, fix and message goes into
   `certlook` and `certlook.ps1`, with tests in `test.sh` and `test.ps1`.
-  Their output is the same, line for line, except where the platform
-  differs (documented in the README).
+  Their output is similar: the same lines and messages, but openssl and
+  .NET may write a detail in their own way (the README lists these).
 - **Documentation moves with the code:** `-h` (short: the usage and a line
   per command), `--help` (every option and examples), the man page
   `certlook.1`, `README.md`, and the `[Unreleased]` section of

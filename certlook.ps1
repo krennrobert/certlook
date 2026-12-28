@@ -85,8 +85,8 @@ save: writes OUT in the format of its extension, or of -f pem|der|p7b|pfx|key
 split: one PEM file per certificate in DIR, named after its common name (CN)
   -u          underscores for the spaces (Example_Root_CA.pem)
 
-check: OK, WARN or CRIT per certificate, chain and name, for scripts and
-monitoring; exit status 0 OK, 1 warning, 2 critical, 3 cannot read SOURCE
+check: OK, NOTE, WARN or CRIT per certificate, chain and name, for scripts
+and monitoring; exit status 0 OK, 1 warning, 2 critical, 3 cannot read SOURCE
   --days N    warn when a certificate expires within N days (default 30)
   --name NAME the host name or address the server or client certificate
               must have (a server: the HOST of HOST:PORT unless given)

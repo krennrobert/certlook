@@ -22,14 +22,15 @@ $ certlook sip.example.com:5061
 
 One line per certificate. **Type** is `end entity` (a server or client
 certificate), `intermediate` or `root CA`. **Signed by** is the number of
-the certificate that signed it, `itself` for a root CA, `trust store` when
-that CA is only in this computer's trust store, or `missing` when it is
-nowhere: then the chain is incomplete, and certlook gives the URL to
-download the missing CA when the certificate names one (`--complete`
-downloads it). For a server, certlook also says whether the host name is
-in its certificate, and notes what it sends out of place: certificates not
-in chain order, extra certificates, its root CA. The details of one
-certificate (`show SOURCE N`) give the exact times it is valid, in UTC.
+the certificate that signed it, `itself` for a root CA (or a self-signed
+certificate), `trust store` when that CA is only in this computer's trust
+store, or `missing` when it is nowhere: then the chain is incomplete, and
+certlook gives the URL to download the missing CA when the certificate
+names one (`--complete` downloads it). For a server, certlook also says
+whether the host name is in its certificate, and notes what it sends out of
+place: certificates not in chain order, extra certificates, its root CA.
+The details of one certificate (`show SOURCE N`) give the exact times it is
+valid, in UTC.
 
 ## Common tasks
 
@@ -72,7 +73,7 @@ order), DER, PKCS#7 (`.p7b`), PKCS#12 (`.pfx`, `.p12`), a TLS server
 | `.pem` `.crt` | PEM: the certificates in chain order, from the server or client certificate up to the root CA (`--no-root` leaves the root out) |
 | `.cer` `.der` | DER: one certificate (`-n N`) |
 | `.p7b` `.p7c` | PKCS#7 |
-| `.pfx` `.p12` | PKCS#12: the certificate the key belongs to, its chain and the key; `--legacy` for older Windows and appliances (3DES, SHA-1) |
+| `.pfx` `.p12` | PKCS#12: the certificate the key belongs to, its chain and the key, readable only by you; `--legacy` for older Windows and appliances (3DES, SHA-1) |
 | `.key` | the private key alone, unencrypted, readable only by you |
 
 **check** prints OK, NOTE, WARN or CRIT per finding and exits 0 (OK), 1
@@ -80,12 +81,14 @@ order), DER, PKCS#7 (`.p7b`), PKCS#12 (`.pfx`, `.p12`), a TLS server
 such as Nagios expect. CRIT: a certificate expired or not valid yet, an
 incomplete chain, a name that is not in the server or client certificate
 (`--name`, or the host of `HOST:PORT`; a wildcard covers one label). WARN:
-a certificate that expires within `--days` (30), certificates not in chain
-order, a certificate that is not in the chain, a name only in the CN.
+a certificate that expires within `--days` (30), a self-signed server or
+client certificate, certificates not in chain order, a certificate that is
+not in the chain, a name only in the CN.
 
 **--complete** (show, save) downloads a CA that is neither in the source
-nor in the trust store from the URL its certificate names ("CA Issuers"),
-up to 5 CAs; `save --complete` writes them with the rest.
+nor in the trust store from the http URL its certificate names ("CA
+Issuers"), up to 5 CAs; `save --complete` writes them with the rest. The
+bash version needs curl for it.
 
 **Trust store:** a CA that is not in the source is looked for in this
 computer's trust store: the Keychain on macOS, the Windows certificate
@@ -94,9 +97,11 @@ store for `certlook.ps1` on Windows, the system's CA file elsewhere.
 
 **Public root stores:** `--public` adds, for each root CA, whether Apple,
 Chrome, Microsoft and Mozilla include it in their root stores. certlook
-reads the list of the Common CA Database (CCADB), downloaded with curl and
-kept for a week in `~/.cache/certlook/`. Only the list is downloaded;
-nothing of your source is sent anywhere.
+reads the list of the Common CA Database (CCADB). It downloads the list
+(the bash version needs curl for it) and keeps it for a week, in
+`~/.cache/certlook/`, or in `%LOCALAPPDATA%\certlook\` with `certlook.ps1`
+on Windows. Only the list is downloaded; nothing of your source is sent
+anywhere.
 
 **Private keys** are never shown, only their type and which certificate
 (or CSR) they belong to. **Passwords** of PKCS#12 files are asked for, or
@@ -129,12 +134,13 @@ download: `... | bash -s -- --user`).
 ## PowerShell version
 
 `certlook.ps1` does the same with PowerShell 7.3 or later and .NET, without
-openssl: the same commands, options and output. It runs on Windows, macOS
-and Linux. On Windows, "this computer's trust store" is the Windows
-certificate store, and a certificate of that store is a source too:
-`certlook.ps1 cert:\LocalMachine\My\THUMBPRINT` shows it with the chain
-Windows builds (and saves it with its private key, when the key can be
-exported); `certlook.ps1 cert:\LocalMachine\Root` lists a whole store.
+openssl. The commands and options are the same and the output is similar,
+but not identical (see below). It runs on Windows, macOS and Linux. On
+Windows, "this computer's trust store" is the Windows certificate store,
+and a certificate of that store is a source too: `certlook.ps1
+cert:\LocalMachine\My\THUMBPRINT` shows it with the chain Windows builds
+(and saves it with its private key, when the key can be exported);
+`certlook.ps1 cert:\LocalMachine\Root` lists a whole store.
 
 ```powershell
 $d = "$env:LOCALAPPDATA\certlook"; New-Item -ItemType Directory -Force $d | Out-Null
@@ -149,14 +155,22 @@ Then, in a new window: `certlook.ps1 server.pfx`. Windows PowerShell 5.1
 
 Differences from the bash version:
 
+- Some details are written the way .NET writes them, not openssl:
+  `sha256RSA` for `sha256WithRSAEncryption`, `CN=a, O=b` for `CN=a,O=b`,
+  other names or another order for the key usage, and a serial can start
+  with `00`. Compare certificates by their SHA-256 fingerprint: it is the
+  same in both.
 - `--text` shows what .NET knows (`ToString` and each extension), not
   openssl's text.
+- `.key` files are always PKCS#8 (`BEGIN PRIVATE KEY`); the bash version
+  saves the key as it was in the source.
+- Ed25519 private keys are left out: .NET cannot read them.
 - Standard input (`-`) takes PEM text only; give DER and PKCS#12 as files.
 - The certificates of a PKCS#7 or PKCS#12 file are numbered in chain order
   (the certificate first): such files hold an unordered set, which Windows
   hands back in its own order.
-- `.key` files written on Windows are not limited to you: keep them in your
-  profile, or save a `.pfx` instead.
+- `.key` and `.pfx` files written on Windows are not limited to you: keep
+  them in your profile.
 
 ## Test
 
@@ -166,10 +180,11 @@ pwsh ./test.ps1
 ```
 
 `test.sh` makes a test chain with openssl and checks every command;
-`test.ps1` does the same for `certlook.ps1` with .NET alone. GitHub runs
-it on Linux and Windows for every push; the `test-macos` workflow (OpenSSL 3
-and LibreSSL) is started by hand under Actions, as macOS runners can queue
-for a long time.
+`test.ps1` does the same for `certlook.ps1` with .NET alone. Both also read
+`test-names.pem`, certificates with unusual names. GitHub runs them on
+Linux and Windows for every push; the `test-macos` workflow (OpenSSL 3 and
+LibreSSL) is started by hand under Actions, as macOS runners can queue for
+a long time.
 
 ## Release
 
@@ -181,9 +196,9 @@ new version, then tag and publish a release on GitHub:
 git tag -a vX.Y.Z -m "certlook X.Y.Z" && git push origin vX.Y.Z
 ```
 
-Publishing it starts the `release` workflow: it checks that the tag
-matches both versions, runs both test suites and attaches `certlook`,
-`certlook.1`, `certlook.ps1` and `install.sh` to the release.
+Publishing it starts the `release` workflow: it checks that the tag matches
+both versions and the man page, runs both test suites and attaches
+`certlook`, `certlook.1`, `certlook.ps1` and `install.sh` to the release.
 
 ## License
 

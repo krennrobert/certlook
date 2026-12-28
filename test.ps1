@@ -155,11 +155,15 @@ try {
         Has 'Windows store: an intermediate CA it has kept' (Run server.pem) 'Test Issuing CA              missing'
         $out = Run check server.pem; $rc = $LASTEXITCODE
         Has 'Windows store: check says incomplete' "$out$rc" '(?s)CRIT  Chain: 1 \(incomplete.*2$'
-        # A root CA of Windows, by an intermediate CA that comes with Windows.
-        $roots = @(Get-ChildItem cert:\LocalMachine\Root).Subject
-        $c = Get-ChildItem cert:\LocalMachine\CA | Where-Object { $_ -is [X509Certificate2] -and $_.Subject -ne $_.Issuer -and $_.Issuer -in $roots -and $_.SignatureAlgorithm.FriendlyName -match '^sha(1|256|384)' } | Select-Object -First 1
-        if ($c) { Save-Pem windows.pem $c; Has 'Windows store: a root CA it trusts' (Run windows.pem) ' trust store\s' }
-        else { Ok 'Windows store: a root CA it trusts (skipped: nothing to test it with)' }
+        # With its root CA trusted, for a moment: only on GitHub's computers.
+        if ($env:GITHUB_ACTIONS) {
+            $trusted = [X509Store]::new([StoreName]::Root, [StoreLocation]::LocalMachine)
+            $trusted.Open([OpenFlags]::ReadWrite); $trusted.Add([X509Certificate2]::new($root.RawData))
+            try {
+                Has 'Windows store: a root CA it trusts' (Run int.pem) 'Test Root CA                 trust store'
+                Has 'Windows store: kept, below a root CA it trusts' (Run server.pem) 'Test Issuing CA              missing'
+            } finally { $trusted.Remove([X509Certificate2]::new($root.RawData)); $trusted.Dispose() }
+        }
         Remove-KeptCa $fake; Remove-KeptCa $int
     }
     $env:CERTLOOK_CAFILE = Join-Path $D 'pw'

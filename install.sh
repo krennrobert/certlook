@@ -66,5 +66,5 @@ echo "Installed $("${BIN}/certlook" -V | head -n 1) from ${from} into ${PREFIX}"
 case ":${PATH}:" in *":${BIN}:"*) ;; *) echo "Note: ${BIN} is not in your PATH; add it to your shell's profile." ;; esac
 command -v openssl >/dev/null 2>&1 || echo "Note: certlook needs openssl (macOS has it; on Linux install the package openssl)."
 if [[ "$(uname -s)" == Darwin ]] && ! command -v brew >/dev/null 2>&1; then
-    echo "Tip: with Homebrew's openssl@3 certlook also checks signatures against intermediate CAs (brew install openssl@3)."
+    echo "Tip: certlook works with the openssl of macOS (LibreSSL), and prefers Homebrew's: brew install openssl@3"
 fi

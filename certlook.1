@@ -36,7 +36,7 @@ certlook \- look at certificates, and save them in another format
 .IR name ]
 .br
 .B certlook
-.RB \-h " | " \-V
+.RB \-h " | " \-\-help " | " \-V
 .PP
 Each command also takes
 .BI \-\-pass\-file " file"
@@ -48,8 +48,8 @@ TLS connection fails: what is in this file, which certificate signed which,
 is the chain complete, when does it expire, and what does that server
 present? For scripts and monitoring,
 .B check
-answers with its exit status. It also writes certificates and keys in another format, chosen by
-the extension of the file to write, for example a
+answers with its exit status. It also writes certificates and keys in
+another format, chosen by the extension of the file to write, for example a
 .I .pfx
 for Windows or a
 .I .crt
@@ -87,7 +87,7 @@ example
 .IR sip.example.com:5061 ).
 An
 .I https://
-URL works too.
+URL works too. certlook waits 15 seconds for the server.
 .SH COMMANDS
 .TP
 .BI show " source"
@@ -127,7 +127,8 @@ the certificates in PKCS#7 (DER).
 .TP
 .IR .pfx ", " .p12
 PKCS#12: the certificate the private key belongs to, its chain from the
-source, and the key. The key comes from the source or from
+source, and the key; only its owner can read the file. The key comes from
+the source or from
 .BR \-\-key .
 The password for the new file is asked for twice.
 .TP
@@ -169,7 +170,8 @@ each certificate: expired or not valid yet (CRIT), expires within
 .B \-\-days
 (WARN);
 .IP \(bu
-each chain: incomplete (CRIT);
+each chain: incomplete (CRIT); a self-signed server or client certificate,
+which no CA signed (WARN);
 .IP \(bu
 the name: the host name of
 .IR host : port ,
@@ -210,7 +212,8 @@ when the CA that signed a certificate is neither in the source nor in the
 trust store, download it from the URL the certificate names (its
 \(lqCA Issuers\(rq URL, in DER, PEM or PKCS#7) with
 .BR curl ,
-then the CA of that one, and so on: at most 5 CAs up. The overview says
+then the CA of that one, and so on: at most 5 CAs up. The URL must be an
+http or https one. The overview says
 which certificates were downloaded, and from where.
 .SS save
 .TP
@@ -336,7 +339,8 @@ the common names (CN) of the certificate and of the CA that signed it.
 .TP
 .B Signed by
 .I itself
-for a root CA; the number of the certificate in the source that signed it;
+for a root CA or a self-signed certificate; the number of
+the certificate in the source that signed it;
 .I trust store
 when that CA is not in the source but in this computer's trust store;
 .I missing
@@ -548,7 +552,8 @@ One certificate of a chain as DER, and a CA bundle as one file per CA:
 .SH NOTES
 Runs with bash 3.2 or later: on Linux, on macOS and in Git Bash on Windows.
 .B certlook.ps1
-is the same tool for PowerShell 7.3 or later, without openssl; on Windows
+is the same tool for PowerShell 7.3 or later, without openssl. Its output is
+similar, but .NET writes some details in another way than openssl. On Windows
 its trust store is the Windows certificate store, and a certificate of
 that store is a source too
 .RI ( cert:\eLocalMachine\eMy\e thumbprint ,
@@ -557,9 +562,7 @@ exported; or all of a store, such as
 .IR cert:\eLocalMachine\eRoot ).
 .PP
 On macOS, OpenSSL 3 from Homebrew is preferred. The system's LibreSSL works
-too, but cannot check a signature against an intermediate CA: there, which
-certificate signed which is decided by the issuer's name and, when both
-certificates have them, the key identifiers.
+too.
 .SH SEE ALSO
 .BR openssl (1),
 .BR openssl\-x509 (1),

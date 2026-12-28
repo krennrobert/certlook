@@ -1,5 +1,60 @@
 # Changelog
 
+## [Unreleased]
+
+**Security:** the bash version could save a `.pfx` with an **empty
+password**, with the private key in it: when the two passwords typed
+differed, when the file of `--pass-file` was not there, or when there was no
+terminal to ask on. It gave a message, but wrote the file and exited 0. All
+versions since 0.1.0 have this; `certlook.ps1` does not. If you saw such a
+message, save the `.pfx` again. Now nothing is written, also not when the
+password file is empty.
+
+**Changed:** `check` gives WARN for a self-signed server or client
+certificate. It said OK, as if a root CA had signed it.
+
+**Changed:** `.key` and `.pfx` files are readable only by you, in both
+versions; other files get the usual permissions. The bash version made every
+file readable only by you, `certlook.ps1` left a `.pfx` readable by others.
+
+**Changed:** arguments are no longer dropped silently: a second N for `show`,
+a second DIR for `split` and an option without its value are errors. `split`
+makes DIR only when it can read the source, and `-h` works without openssl.
+
+**Changed:** the documentation says that the output of the two versions is
+similar, not the same, and lists the differences.
+
+**Fixed**, in both versions:
+- `--complete` did not use the http URL when the certificate names an ldap
+  one first, as those of a Microsoft CA often do.
+- The CN of an Active Directory user was shown as `Users`.
+- With another CA first in the file, `check` did not find the server
+  certificate, and `save` did not write it first.
+
+**Fixed** in the bash version:
+- Names with an umlaut were shown as `\C3\BC`, and a CN was cut at a comma,
+  also in the file names of `split`.
+- `check --name` did not find an IPv6 address written in its short form.
+- `--public` could look up another CA with the same name in the trust store.
+- With LibreSSL (the openssl of macOS): a CA in the trust store with the
+  right name and another key counted as the one that signed, an intermediate
+  CA in it was not found, and a server given by its IP address could fail.
+- Without the `timeout` command (macOS), a server that does not answer is
+  given up after 15 seconds.
+- Much faster with many certificates, as it runs openssl far less often.
+
+**Fixed** in `certlook.ps1`:
+- On Windows, an intermediate CA that Windows has kept from earlier counted
+  as in the trust store: `check` said OK for a server that does not send it.
+- PowerShell's own errors for a missing SOURCE, a missing value, a directory
+  that is not there and names with two values in one part. `check` now exits
+  3 for these, not 1.
+- When it could not ask for a password, it stopped without a message and
+  exited 0.
+- The details left out URIs, e-mail addresses and user names (UPN) among the
+  names of a certificate.
+- `split` into a relative DIR wrote the files again when they were there.
+
 ## [0.3.0] - 2026-12-28
 
 **Changed:** `-h` is a short help (the usage, and a line per command);
