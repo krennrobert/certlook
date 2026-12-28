@@ -92,6 +92,12 @@ try {
     Has 'details: EC key' $out 'EC P-256'
     Has 'details: both usages' $out 'TLS Web Server Authentication, TLS Web Client Authentication'
     Has 'details: signed by the intermediate' $out ([regex]::Escape('certificate 3 (Test Issuing CA)'))
+    # Fixed times.
+    $tr = [CertificateRequest]::new('CN=times.example.com', $sk, [HashAlgorithmName]::SHA256)
+    Save-Pem times.pem $tr.CreateSelfSigned([DateTimeOffset]'2026-01-02T03:04:05Z', [DateTimeOffset]'2049-06-07T08:09:10Z')
+    Has 'details: exact times, in UTC' (Run show times.pem 1) 'Valid: *2026-01-02 03:04:05 to 2049-06-07 08:09:10 UTC \([0-9]+ days left\)'
+    Has 'overview: the date only' (Run times.pem) ' 2049-06-07 +[0-9]+ +times\.example\.com'
+    Has 'check: the date only' (Run check times.pem) 'expires on 2049-06-07 \('
     Has '--text: the full text' (Run show mixed.pem 1 --text) 'Test Root CA'
     Has '--pem: PEM' (Run show mixed.pem 2 --pem) 'BEGIN CERTIFICATE'
 

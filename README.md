@@ -28,7 +28,8 @@ nowhere: then the chain is incomplete, and certlook gives the URL to
 download the missing CA when the certificate names one (`--complete`
 downloads it). For a server, certlook also says whether the host name is
 in its certificate, and notes what it sends out of place: certificates not
-in chain order, extra certificates, its root CA.
+in chain order, extra certificates, its root CA. The details of one
+certificate (`show SOURCE N`) give the exact times it is valid, in UTC.
 
 ## Common tasks
 

@@ -934,7 +934,8 @@ function Show-One([int]$i) {
     Row 'Subject' (Subject $i)
     Row 'Issuer' (Issuer $i)
     Row 'Type' (Get-Kind $i)
-    Row 'Valid' "$($s.ToString('yyyy-MM-dd')) to $($e.ToString('yyyy-MM-dd')) ($state)"
+    $f = 'yyyy-MM-dd HH:mm:ss'; $inv = [Globalization.CultureInfo]::InvariantCulture    # ":" in every language
+    Row 'Valid' "$($s.ToString($f, $inv)) to $($e.ToString($f, $inv)) UTC ($state)"
     $x = Get-Ext $c '2.5.29.17'; if ($x) { Row 'Names' (Get-Names $x) }
     Row 'Key' (Get-KeyInfo $c.PublicKey)
     $sa = $c.SignatureAlgorithm.FriendlyName; if (-not $sa) { $sa = $c.SignatureAlgorithm.Value }

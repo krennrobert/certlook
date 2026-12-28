@@ -61,6 +61,23 @@ has "details: EC key"                     "$out" "EC P-256"
 has "details: both usages"                "$out" "TLS Web Server Authentication, TLS Web Client Authentication"
 has "details: signed by the intermediate" "$out" "certificate 3 (Test Issuing CA)"
 
+# Fixed times, as "openssl x509" cannot set them everywhere.
+cat > times.pem <<'EOF'
+-----BEGIN CERTIFICATE-----
+MIIBLDCB06ADAgECAgkAt3oCTqWfpmEwCgYIKoZIzj0EAwIwHDEaMBgGA1UEAxMR
+dGltZXMuZXhhbXBsZS5jb20wHhcNMjYwMTAyMDMwNDA1WhcNNDkwNjA3MDgwOTEw
+WjAcMRowGAYDVQQDExF0aW1lcy5leGFtcGxlLmNvbTBZMBMGByqGSM49AgEGCCqG
+SM49AwEHA0IABP2A7FAUE5zjgjX5qyI+uAPVtGFINayVhErTwENQPM5MjyaUR3nw
+abac7WWchydkVxq3pBLEEDLz8iYepOHwHW4wCgYIKoZIzj0EAwIDSAAwRQIgDebA
+r19x+X16ctCQ0WiCbqPlrVkqkcpj2wmzkWmBTpkCIQC0QzHj2PrfZ6+AYo+gZzj6
+Pu3pspJDzYHA0XI0wCdkOg==
+-----END CERTIFICATE-----
+EOF
+has "details: exact times, in UTC"        "$(TZ=America/New_York "$CT" show times.pem 1 2>&1)" \
+    "Valid: *2026-01-02 03:04:05 to 2049-06-07 08:09:10 UTC ([0-9]* days left)"
+has "overview: the date only"             "$("$CT" times.pem 2>&1)" " 2049-06-07  *[0-9][0-9]*  *times.example.com"
+has "check: the date only"                "$("$CT" check times.pem 2>&1)" "expires on 2049-06-07 ("
+
 out="$("$CT" show mixed.pem 1 --text 2>&1)"
 has "--text: openssl's text"              "$out" "Public-Key: (2048 bit)"
 

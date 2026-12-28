@@ -231,14 +231,14 @@ cert_pub()  { ossl x509 -in "$1" -noout -pubkey 2>/dev/null | ossl dgst -sha256 
 key_pub()   { pubhash pkey -in "$1"; }
 csr_pub()   { pubhash req -in "$1" -noout; }
 
-# date_of FIELD N - "EPOCH YYYY-MM-DD" of notBefore/notAfter (no GNU date).
+# date_of FIELD N - "EPOCH YYYY-MM-DD HH:MM:SS" (UTC) of notBefore/notAfter (no GNU date).
 date_of() {
     ossl x509 -in "$(cf "$2")" -noout "-$1" | sed 's/^[^=]*=//' | awk '{
         m = (index("JanFebMarAprMayJunJulAugSepOctNovDec", $1) + 2) / 3; d = $2; y = $4
         split($3, t, ":"); yy = y - (m <= 2); era = int(yy / 400); yoe = yy - era * 400
         doy = int((153 * ((m + 9) % 12) + 2) / 5) + d - 1
         days = era * 146097 + yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy - 719468
-        printf "%d %04d-%02d-%02d\n", days * 86400 + t[1] * 3600 + t[2] * 60 + t[3], y, m, d }'
+        printf "%d %04d-%02d-%02d %s\n", days * 86400 + t[1] * 3600 + t[2] * 60 + t[3], y, m, d, $3 }'
 }
 
 ext() {         # TEXTFILE NAME - the line after "X509v3 NAME:"
@@ -614,12 +614,12 @@ findings() {
     now="$(date -u +%s)"
     for (( i = 1; i <= NCERT; i++ )); do
         what="certificate ${i} ($(dn_cn "$(subject "$i")"))"
-        read -r e d <<< "$(date_of enddate "$i")"
+        read -r e d _ <<< "$(date_of enddate "$i")"
         left=$(( (e - now) / 86400 ))
         if (( e <= now )); then echo "CRIT cert ${what}: expired on ${d}"
         elif (( left < days )); then echo "WARN cert ${what}: expires on ${d}, in ${left} days"
         else echo "OK   cert ${what}: expires on ${d} (${left} days)"; fi
-        read -r e d <<< "$(date_of startdate "$i")"
+        read -r e d _ <<< "$(date_of startdate "$i")"
         (( e > now )) && echo "CRIT cert ${what}: not valid before ${d}"
     done
     while IFS= read -r c; do
@@ -672,7 +672,7 @@ show_overview() {
     if (( NCERT > 0 )); then
         printf ' %2s  %-12s %-10s %6s  %-34s %-28s %s\n' "#" Type Expires Days Subject Issuer "Signed by"
         for (( i = 1; i <= NCERT; i++ )); do
-            read -r e d <<< "$(date_of enddate "$i")"
+            read -r e d _ <<< "$(date_of enddate "$i")"
             days=$(( (e - now) / 86400 )); (( e <= now )) && days="EXPIRED"
             cn="$(dn_cn "$(subject "$i")")"; (( ${#cn} > 34 )) && cn="${cn:0:33}~"
             is="$(dn_cn "$(issuer "$i")")"; (( ${#is} > 28 )) && is="${is:0:27}~"
@@ -749,7 +749,7 @@ show_one() {    # N
     row Subject "$(subject "$i")"
     row Issuer "$(issuer "$i")"
     row Type "$(kind "$i")"
-    row Valid "${sd} to ${ed} (${state})"
+    row Valid "${sd} to ${ed} UTC (${state})"
     m="$(ext "$t" "Subject Alternative Name")"; [[ -n "$m" ]] && row Names "$m"
     ossl x509 -in "$(cf "$i")" -noout -pubkey > "$T/cert.pub"
     row Key "$(keyinfo "$T/cert.pub")"

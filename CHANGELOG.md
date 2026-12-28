@@ -6,6 +6,10 @@
 `--help` gives all of it, as before. Every command takes both. `certlook`
 with nothing after it shows the short help and exits 2.
 
+**Changed:** the details of a certificate (`show SOURCE N`) give the time as
+well as the date it is valid from and to, in UTC. The overview and `check`
+still give the date only.
+
 **Added:** `check SOURCE [--days N] [--name NAME]` for scripts and
 monitoring: OK, NOTE, WARN or CRIT per certificate, chain and name, and an
 exit status of 0, 1, 2 or 3 as Nagios expects. The overview of a server
