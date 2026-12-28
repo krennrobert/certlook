@@ -1,12 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.1] - 2026-12-28
 
 **Security:** the bash version could save a `.pfx` with an **empty
 password**, with the private key in it: when the two passwords typed
 differed, when the file of `--pass-file` was not there, or when there was no
-terminal to ask on. It gave a message, but wrote the file and exited 0. All
-versions since 0.1.0 have this; `certlook.ps1` does not. If you saw such a
+terminal to ask on. It gave a message, but wrote the file and exited 0.
+Versions 0.1.0 to 0.3.0 have this; `certlook.ps1` does not. If you saw such a
 message, save the `.pfx` again. Now nothing is written, also not when the
 password file is empty.
 
