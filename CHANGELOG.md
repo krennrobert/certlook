@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.0] - 2026-12-28
 
 **Changed:** `-h` is a short help (the usage, and a line per command);
 `--help` gives all of it, as before. Every command takes both. `certlook`
