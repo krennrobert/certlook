@@ -36,9 +36,10 @@ similar, not the same, and lists the differences.
   also in the file names of `split`.
 - `check --name` did not find an IPv6 address written in its short form.
 - `--public` could look up another CA with the same name in the trust store.
-- With LibreSSL (the openssl of macOS): a CA in the trust store with the
-  right name and another key counted as the one that signed, an intermediate
-  CA in it was not found, and a server given by its IP address could fail.
+- With LibreSSL (the openssl of macOS): a CA with the right name and another
+  key counted as the one that signed, in the source and in the trust store;
+  an intermediate CA in the trust store was not found; and a server given by
+  its IP address could fail.
 - Without the `timeout` command (macOS), a server that does not answer is
   given up after 15 seconds.
 - Much faster with many certificates, as it runs openssl far less often.

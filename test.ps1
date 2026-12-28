@@ -140,6 +140,15 @@ try {
     Save-Pem fake.pem $fake
     $env:CERTLOOK_CAFILE = Join-Path $D 'fake.pem'
     Has 'trust store: the name of the CA, another key' (Run server.pem) 'Test Issuing CA              missing'
+    Save-Pem twoint.pem $fake, $int
+    $env:CERTLOOK_CAFILE = Join-Path $D 'twoint.pem'
+    Has 'trust store: the right one of two CAs' (Run server.pem) 'Test Issuing CA              trust store'
+    # The same in the source, without the CAs above them.
+    $env:CERTLOOK_CAFILE = Join-Path $D 'store.pem'
+    Save-Pem wrongint.pem $server, $fake
+    Has 'source: the name of the CA, another key' (Run wrongint.pem) 'Test Issuing CA              missing'
+    Save-Pem bothint.pem $server, $fake, $int
+    Has 'source: the right one of two CAs' (Run bothint.pem) '(?m)Test Issuing CA              3\r?$'
     if ($IsWindows) {
         # Windows keeps the CAs it has seen, and finds them for any chain:
         # they are not its trust store.

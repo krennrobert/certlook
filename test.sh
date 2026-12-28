@@ -127,6 +127,14 @@ out="$(CERTLOOK_CAFILE="$D/fakes.pem" "$CT" plain.pem 2>&1)"
 has "trust store: another key, no key identifiers" "$out" "Test Issuing CA              missing"
 out="$(CERTLOOK_CAFILE="$D/int.pem" "$CT" plain.pem 2>&1)"
 has "trust store: an intermediate CA in it" "$out" "Test Issuing CA              trust store"
+cat fake.pem int.pem > twoint.pem
+out="$(CERTLOOK_CAFILE="$D/twoint.pem" "$CT" plain.pem 2>&1)"
+has "trust store: the right one of two CAs" "$out" "Test Issuing CA              trust store"
+# The same in the source, without the CAs above them.
+cat plain.pem fake.pem > wrongint.pem
+has "source: the name of the CA, another key" "$("$CT" wrongint.pem 2>&1)" "Test Issuing CA              missing"
+cat plain.pem fake.pem int.pem > bothint.pem
+has "source: the right one of two CAs"    "$("$CT" bothint.pem 2>&1)" "Test Issuing CA              3$"
 out="$(CERTLOOK_CAFILE="$D/pw" "$CT" noroot.pem 2>&1)"
 has "no trust store: said so"             "$out" "no trust store was found on this computer"
 
@@ -335,7 +343,9 @@ TLS_PORT=$((20000 + RANDOM % 20000))
 cat int.pem root.pem > sent.pem
 # LibreSSL has no -cert_chain; it sends the chain it finds in -CAfile.
 if $O s_server -help 2>&1 | grep -q -- '-cert_chain'; then chain=-cert_chain; else chain=-CAfile; fi
-$O s_server -accept "$TLS_PORT" -cert server.pem -key server.key $chain sent.pem -quiet </dev/null >/dev/null 2>&1 & srv=$!
+# -www: it does not read its input. LibreSSL's would wait for /dev/null on
+# macOS, and never answer.
+$O s_server -accept "$TLS_PORT" -cert server.pem -key server.key $chain sent.pem -www </dev/null >/dev/null 2>&1 & srv=$!
 for i in 1 2 3 4 5 6 7 8 9 10; do
     "$CT" "127.0.0.1:${TLS_PORT}" >/dev/null 2>&1 && break; sleep 0.5
 done

@@ -343,6 +343,8 @@ kind() {
 # failing chain still counts; not a CA that is not there (error 20), nor
 # one with the right name and another key (7 and 30). LibreSSL, without
 # -partial_chain, goes on to the CA above (depth 1) once it has found one.
+# An older LibreSSL (3.3, on macOS) stops at a CA whose own issuer is not
+# there (error 2), before it checks the signature: signed_by does.
 # WRONG_KEY: 1 when there was one with another key.
 ca_found() {
     local out bad='error (7|20|30) at 0 depth'
@@ -356,9 +358,29 @@ ca_found() {
     # shellcheck disable=SC2086
     out="$(ossl $VERIFY -CAfile "$1" "${PEM[$2]}" 2>&1)"
     [[ "$out" == *"error 7 at"* ]] && WRONG_KEY=1 || WRONG_KEY=0
+    if [[ "$out" == *"error 2 at 1 depth"* ]]; then
+        signed_by "$1" "${PEM[$2]}" || { WRONG_KEY=1; return 1; }
+    fi
     ! grep -qE "$bad" <<< "$out"
 }
 VERIFY="" WRONG_KEY=0
+
+# signed_by CA CERT - the key of the first certificate in CA made the
+# signature of CERT. A certificate has three parts: what is signed, the
+# algorithm and the signature. An algorithm without a plain hash (RSA-PSS)
+# cannot be checked this way: then the name counts.
+signed_by() {
+    local parts hash
+    parts="$(ossl asn1parse -in "$2" | tr -d '\r')"
+    hash="$(grep -A1 '^ *[0-9]*:d=1 ' <<< "$parts" | sed -n 's/.*OBJECT *://p' | tail -n1 | grep -oiE 'sha(1|224|256|384|512)')"
+    [[ -n "$hash" ]] || return 0
+    # shellcheck disable=SC2046
+    set -- "$1" "$2" $(sed -n 's/^ *\([0-9]*\):d=1 .*/\1/p' <<< "$parts")
+    ossl x509 -in "$1" -noout -pubkey > "$T/by.key" 2>/dev/null
+    ossl asn1parse -in "$2" -strparse "$3" -noout -out "$T/by.tbs" >/dev/null 2>&1
+    ossl asn1parse -in "$2" -strparse "$5" -noout -out "$T/by.sig" >/dev/null 2>&1
+    ossl dgst "-$(lower "$hash")" -verify "$T/by.key" -signature "$T/by.sig" "$T/by.tbs" >/dev/null 2>&1
+}
 
 # chain_links - who signed what. PARENT[i]: the certificate in SOURCE that
 # signed i, or 0. STARTS: the certificates that signed none of the others,
