@@ -29,7 +29,14 @@ function RunIn([string[]]$lines) {
 function Save-Pem([string]$file, [X509Certificate2[]]$certs) {
     Set-Content -LiteralPath $file -Value (($certs | ForEach-Object { $_.ExportCertificatePem() }) -join "`n") -NoNewline
 }
+# Set-UserCa Add|Remove CERT - in the user's intermediate CAs (Windows).
+function Set-UserCa([string]$do, [X509Certificate2]$c) {
+    $s = [X509Store]::new([StoreName]::CertificateAuthority, [StoreLocation]::CurrentUser)
+    $s.Open([OpenFlags]::ReadWrite)
+    try { $s.$do([X509Certificate2]::new($c.RawData)) } finally { $s.Dispose() }
+}
 
+$int = $null; $fake = $null
 try {
     # A root, an intermediate and a server certificate.
     $now = [DateTimeOffset]::UtcNow.AddMinutes(-5)
@@ -110,6 +117,29 @@ try {
     Has 'trust store: in the column' $out 'Test Root CA                 trust store'
     Has 'trust store: the chain complete' $out ([regex]::Escape("complete: 1 is signed by Test Root CA, in this computer's trust store"))
     Has 'trust store: in the details' (Run show noroot.pem 1) ([regex]::Escape("Test Root CA: in this computer's trust store, not in this source"))
+    # A CA with the right name and another key: not the one that signed it.
+    $fk = [RSA]::Create(2048)
+    $fr = [CertificateRequest]::new($int.SubjectName, $fk, [HashAlgorithmName]::SHA256, [RSASignaturePadding]::Pkcs1)
+    $fr.CertificateExtensions.Add([X509BasicConstraintsExtension]::new($true, $false, 0, $true))
+    $fr.CertificateExtensions.Add([X509SubjectKeyIdentifierExtension]::new($fr.PublicKey, $false))
+    $fake = $fr.Create($root, $now, $now.AddDays(1825), [byte[]](4, 3, 2, 1))
+    Save-Pem fake.pem $fake
+    $env:CERTLOOK_CAFILE = Join-Path $D 'fake.pem'
+    Has 'trust store: the name of the CA, another key' (Run server.pem) 'Test Issuing CA              missing'
+    if ($IsWindows) {
+        # Windows keeps the CAs it has seen, and finds them for any chain.
+        $env:CERTLOOK_CAFILE = Join-Path $D 'store.pem'
+        Set-UserCa Add $fake
+        Has 'Windows store: another key, not in CERTLOOK_CAFILE' (Run server.pem) 'Test Issuing CA              missing'
+        Remove-Item Env:CERTLOOK_CAFILE
+        Has 'Windows store: the name of the CA, another key' (Run server.pem) 'Test Issuing CA              missing'
+        $env:CERTLOOK_CAFILE = Join-Path $D 'store.pem'
+        Set-UserCa Add $int
+        Has 'Windows store: not used with CERTLOOK_CAFILE' (Run server.pem) 'Test Issuing CA              missing'
+        Remove-Item Env:CERTLOOK_CAFILE
+        Has 'Windows store: used without it' (Run server.pem) 'Test Issuing CA              trust store'
+        Set-UserCa Remove $fake; Set-UserCa Remove $int
+    }
     $env:CERTLOOK_CAFILE = Join-Path $D 'pw'
     Has 'no trust store: said so' (Run noroot.pem) 'no trust store was found on this computer'
     $env:CERTLOOK_CAFILE = Join-Path $D 'store.pem'
@@ -276,6 +306,8 @@ try {
     ''
     "$($script:pass) passed, $($script:fail) failed ($(& $CT -V))"
 } finally {
+    # .NET leaves the intermediate CA of the TLS server in the user's store.
+    if ($IsWindows) { foreach ($c in $int, $fake) { if ($c) { Set-UserCa Remove $c } } }
     Pop-Location
     Remove-Item -Recurse -Force $D -ErrorAction SilentlyContinue
     Remove-Item Env:CERTLOOK_CAFILE -ErrorAction SilentlyContinue

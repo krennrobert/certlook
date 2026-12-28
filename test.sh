@@ -90,6 +90,11 @@ has "trust store: in the column"          "$out" "Test Root CA                 t
 has "trust store: the chain complete"     "$out" "complete: 1 is signed by Test Root CA, in this computer's trust store"
 out="$(CERTLOOK_CAFILE="$D/root.pem" "$CT" show noroot.pem 1 2>&1)"
 has "trust store: in the details"         "$out" "Test Root CA: in this computer's trust store, not in this source"
+# A CA with the right name and another key: not the one that signed it.
+$O req -newkey rsa:2048 -nodes -keyout fake.key -out fake.csr -subj "/O=Test/CN=Test Issuing CA" 2>/dev/null
+$O x509 -req -in fake.csr -CA root.pem -CAkey root.key -CAcreateserial -out fake.pem -days 1825 -extfile ext.cnf -extensions ca 2>/dev/null
+out="$(CERTLOOK_CAFILE="$D/fake.pem" "$CT" server.pem 2>&1)"
+has "trust store: the name of the CA, another key" "$out" "Test Issuing CA              missing"
 out="$(CERTLOOK_CAFILE="$D/pw" "$CT" noroot.pem 2>&1)"
 has "no trust store: said so"             "$out" "no trust store was found on this computer"
 
