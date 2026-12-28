@@ -278,16 +278,17 @@ kind() {
 signs() {
     local a k
     [[ "$(subject "$1")" == "$(issuer "$2")" ]] || return 1
-    if [[ -z "${PARTIAL:-}" ]]; then
-        PARTIAL=no; ossl verify -help 2>&1 | grep -q -- '-partial_chain' && PARTIAL=yes
-    fi
-    if [[ "$PARTIAL" == yes ]]; then
+    if has_partial; then
         ossl verify -no_check_time -partial_chain -CAfile "$(cf "$1")" "$(cf "$2")" >/dev/null 2>&1 \
             || ossl verify -partial_chain -CAfile "$(cf "$1")" "$(cf "$2")" >/dev/null 2>&1
         return
     fi
     a="$(keyid "$2" "Authority Key Identifier")"; k="$(keyid "$1" "Subject Key Identifier")"
     [[ -z "$a" || -z "$k" || "$a" == "$k" ]]
+}
+has_partial() { # this openssl knows -partial_chain
+    [[ -n "${PARTIAL:-}" ]] || { PARTIAL=no; ossl verify -help 2>&1 | grep -q -- '-partial_chain' && PARTIAL=yes; }
+    [[ "$PARTIAL" == yes ]]
 }
 keyid() {       # N NAME - a key identifier extension, without "keyid:"
     ossl x509 -in "$(cf "$1")" -noout -text > "$T/kid.txt" 2>/dev/null
@@ -380,7 +381,8 @@ store_where() {
 
 # in_store N - the CA that signed certificate N is in this computer's trust
 # store (openssl finds an issuer for it there; an expired or otherwise
-# failing chain still counts, an issuer that is not found does not).
+# failing chain still counts, an issuer that is not found does not, nor one
+# with the right name and another key: errors 20, 7 and 30).
 # Cached in INSTORE[N]: 1 yes, 0 no; 2 when there is no trust store.
 INSTORE=()
 in_store() {
@@ -391,8 +393,10 @@ in_store() {
         else
             # Only that file: not openssl's default folder as well.
             [[ -n "${NODEF+x}" ]] || { NODEF=""; ossl verify -help 2>&1 | grep -q -- '-no-CApath' && NODEF="-no-CApath -no-CAstore"; }
-            out="$(ossl verify $NODEF -CAfile "$s" "$(cf "$1")" 2>&1)"
-            if grep -q ': OK$' <<< "$out" || ! grep -qE 'error 20 |unable to get local issuer' <<< "$out"; then INSTORE[$1]=1
+            # -partial_chain: so that the signature is checked also when the
+            # CA above the issuer is not there.
+            out="$(ossl verify $(has_partial && echo -partial_chain) $NODEF -CAfile "$s" "$(cf "$1")" 2>&1)"
+            if grep -q ': OK$' <<< "$out" || ! grep -qE 'error 20 |unable to get local issuer|error (7|30) at 0 depth' <<< "$out"; then INSTORE[$1]=1
             else INSTORE[$1]=0; fi
         fi
     fi
@@ -502,7 +506,7 @@ show_public() {
     for (( i = 1; i <= NCERT; i++ )); do
         fp="$(fp "$i" sha256 | tr -d ':')"
         if is_root "$i"; then public_line "$fp" "${i} $(dn_cn "$(subject "$i")")"; any=1
-        elif (( PARENT[i] == 0 )) && store_cert "$(issuer "$i")" "$T/up.pem"; then
+        elif (( PARENT[i] == 0 )) && in_store "$i" && store_cert "$(issuer "$i")" "$T/up.pem"; then
             fp="$(ossl x509 -in "$T/up.pem" -noout -fingerprint -sha256 | sed 's/^.*=//' | tr -d ':')"
             public_line "$fp" "$(dn_cn "$(issuer "$i")") (the CA of ${i}, from the trust store)"; any=1
         fi

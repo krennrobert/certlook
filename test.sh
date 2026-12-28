@@ -93,8 +93,16 @@ has "trust store: in the details"         "$out" "Test Root CA: in this computer
 # A CA with the right name and another key: not the one that signed it.
 $O req -newkey rsa:2048 -nodes -keyout fake.key -out fake.csr -subj "/O=Test/CN=Test Issuing CA" 2>/dev/null
 $O x509 -req -in fake.csr -CA root.pem -CAkey root.key -CAcreateserial -out fake.pem -days 1825 -extfile ext.cnf -extensions ca 2>/dev/null
-out="$(CERTLOOK_CAFILE="$D/fake.pem" "$CT" server.pem 2>&1)"
+[[ -s fake.pem ]] || bad "could not make fake.pem"
+cat fake.pem root.pem > fakes.pem
+out="$(CERTLOOK_CAFILE="$D/fakes.pem" "$CT" server.pem 2>&1)"
 has "trust store: the name of the CA, another key" "$out" "Test Issuing CA              missing"
+# The same without key identifiers: only the signature tells.
+$O x509 -req -in server.csr -CA int.pem -CAkey int.key -CAcreateserial -out plain.pem -days 397 2>/dev/null
+out="$(CERTLOOK_CAFILE="$D/fakes.pem" "$CT" plain.pem 2>&1)"
+has "trust store: another key, no key identifiers" "$out" "Test Issuing CA              missing"
+out="$(CERTLOOK_CAFILE="$D/int.pem" "$CT" plain.pem 2>&1)"
+has "trust store: an intermediate CA in it" "$out" "Test Issuing CA              trust store"
 out="$(CERTLOOK_CAFILE="$D/pw" "$CT" noroot.pem 2>&1)"
 has "no trust store: said so"             "$out" "no trust store was found on this computer"
 
