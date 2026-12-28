@@ -3,6 +3,7 @@
 # Needs only openssl. Runs on Linux, macOS and Git Bash on Windows.
 
 CT="$(cd "$(dirname "$0")" && pwd)/certlook"
+NAMES="$(dirname "$CT")/test-names.pem"
 O="${CERTLOOK_OPENSSL:-openssl}"
 # Git Bash turns "/O=Test/CN=..." into a Windows path: not these.
 export MSYS2_ARG_CONV_EXCL="/O=;/CN="
@@ -12,6 +13,7 @@ pass=0 fail=0
 ok()  { echo "ok    $1"; pass=$((pass + 1)); }
 bad() { echo "FAIL  $1"; [[ -n "${2:-}" ]] && printf '%s\n' "$2" | sed 's/^/      /'; fail=$((fail + 1)); }
 flat() { printf '%s' "$1" | tr '\n' ' '; }
+nofile() { if [[ -e "$2" ]]; then bad "$1" "$2 is there"; else ok "$1"; fi; }
 has() { if printf '%s' "$2" | grep -q -- "$3"; then ok "$1"; else bad "$1" "$2"; fi; }
 
 # A root, an intermediate and a server certificate.
@@ -47,6 +49,20 @@ has "overview: three certificates"        "$out" "server.example.com"
 has "overview: root CA found"             "$out" "root CA"
 has "overview: chain in order"            "$out" "Chain: 2 > 3 > 1 (complete: it ends at a root CA in this source)"
 
+# A server that takes the connection and says nothing (15 seconds, so it
+# runs beside the other tests), without the timeout command, as on macOS.
+silent=""
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ;; *)
+    if command -v python3 >/dev/null 2>&1; then
+        mkdir tools; silent=$((20000 + RANDOM % 20000))
+        # Every command there is, but timeout.
+        (IFS=:; for t in $PATH; do ln -s "$t"/* tools/ 2>/dev/null; done); rm -f tools/timeout
+        python3 -c "import socket, time
+s = socket.socket(); s.bind(('127.0.0.1', $silent)); s.listen(5); time.sleep(40)" & quiet=$!
+        ( PATH="$D/tools" CERTLOOK_OPENSSL="$(command -v "$O")" "$CT" check "127.0.0.1:${silent}" >silent.out 2>&1; echo "status $?" >>silent.out ) & waits=$!
+    fi ;;
+esac
+
 # A bundle of CAs: no chain line; the column says who signed each.
 $O req -x509 -newkey rsa:2048 -nodes -keyout other-root.key -out other-root.pem -days 30 -subj "/CN=Other Root CA" \
     -addext "basicConstraints=critical,CA:TRUE" 2>/dev/null
@@ -60,6 +76,14 @@ has "details: names"                      "$out" "DNS:server.example.com, DNS:ww
 has "details: EC key"                     "$out" "EC P-256"
 has "details: both usages"                "$out" "TLS Web Server Authentication, TLS Web Client Authentication"
 has "details: signed by the intermediate" "$out" "certificate 3 (Test Issuing CA)"
+
+# Names: UTF-8, a comma, the user and not "Users", two values in one part.
+out="$("$CT" "$NAMES" 2>&1)"
+has "names: an umlaut and a comma"        "$out" "  Größe, Server  "
+has "names: an Active Directory user"     "$out" "  Jane Doe  "
+has "names: two values in one part"       "$out" "  device1  "
+"$CT" split "$NAMES" names >/dev/null 2>&1
+has "names: in the file names of split"   "$(ls names)" "^Größe, Server.pem"
 
 # Fixed times, as "openssl x509" cannot set them everywhere.
 cat > times.pem <<'EOF'
@@ -117,6 +141,10 @@ first="$($O x509 -in chain.pem -noout -subject 2>/dev/null)"
 has "save .pem: the server first"         "$first" "server.example.com"
 has "save .pem: three in it"              "$(grep -c 'BEGIN CERT' chain.pem)" "3"
 
+cat other-root.pem server.pem int.pem root.pem > cafirst.pem
+"$CT" save cafirst.pem cafirst-saved.pem 2>/dev/null
+has "save: the server before another CA"  "$($O x509 -in cafirst-saved.pem -noout -subject 2>/dev/null)" "server.example.com"
+
 "$CT" save mixed.pem noroot.pem --no-root 2>/dev/null
 has "save --no-root: two left"            "$(grep -c 'BEGIN CERT' noroot.pem)" "2"
 
@@ -145,6 +173,52 @@ has "save .pfx: a key of no certificate"  "$out" "belongs to none"
 
 out="$("$CT" save mixed.pem chain.pem 2>&1)"
 has "save: no overwrite"                  "$out" "exists"
+
+# A password that cannot be read: an error, and no file with an open key.
+out="$("$CT" save server.pfx nopass.pfx --pass-file nosuchfile 2>&1)$?"
+has "save .pfx: no password file"         "$out" "cannot read the password file1$"
+"$CT" save mixed.pem nopass.pfx --key server.key --pass-file nosuchfile 2>/dev/null
+: > empty
+out="$("$CT" save mixed.pem nopass.pfx --key server.key --pass-file empty 2>&1)"
+has "save .pfx: an empty password file"   "$out" "no password in its first line"
+if command -v setsid >/dev/null 2>&1; then
+    out="$(setsid -w "$CT" save mixed.pem nopass.pfx --key server.key </dev/null 2>&1)"
+    has "save .pfx: no terminal to ask on" "$out" "a PKCS#12 password is needed: --pass-file FILE"
+fi
+if command -v python3 >/dev/null 2>&1 && python3 -c 'import pty' 2>/dev/null; then
+    cat > typed.py <<'EOF1'
+# typed.py ANSWER ANSWER COMMAND... - run COMMAND in a terminal of its own.
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0: os.execvp(sys.argv[3], sys.argv[3:])
+out, asked = b"", [(b"Password", sys.argv[1]), (b"Again", sys.argv[2])]
+while True:
+    try: got = os.read(fd, 1024)
+    except OSError: break
+    if not got: break
+    out += got
+    if asked and asked[0][0] in out: os.write(fd, asked.pop(0)[1].encode() + b"\n")
+os.waitpid(pid, 0); print(out.decode())
+EOF1
+    out="$(python3 typed.py one two "$CT" save mixed.pem nopass.pfx --key server.key 2>&1)"
+    has "save .pfx: two passwords that differ" "$out" "the two passwords differ"
+    python3 typed.py one one "$CT" save mixed.pem typed.pfx --key server.key >/dev/null 2>&1
+    has "save .pfx: a password typed twice" "$(echo one > one; "$CT" typed.pfx --pass-file one 2>&1)" "belongs to certificate 1"
+fi
+nofile "save .pfx: none of them wrote a file" nopass.pfx
+
+# What others may read: certificates, not keys.
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ;; *)
+    ( umask 022; "$CT" save mixed.pem mode.crt; "$CT" save withkey.pem mode.pfx --pass-file pw; "$CT" save withkey.pem mode.key ) 2>/dev/null
+    has "permissions: .crt, .key and .pfx" "$(ls -l mode.* | cut -c1-10 | tr '\n' ' ')" "^-rw-r--r-- -rw------- -rw------- $" ;;
+esac
+
+# Arguments: none is dropped silently, and nothing is left behind.
+has "show: one N too many"                "$("$CT" show mixed.pem 1 2 2>&1)" "one SOURCE and one N"
+has "save: -n without a number"           "$("$CT" save mixed.pem x.pem -n 2>&1)" "save: -n needs a value"
+has "save: a directory that is not there" "$("$CT" save mixed.pem nodir/x.pem 2>&1)" "nodir/x.pem: no such directory"
+"$CT" split nosuchfile newdir 2>/dev/null
+nofile "split: no directory without a source" newdir
 
 "$CT" split mixed.pem parts >/dev/null 2>&1
 has "split: named by CN"                  "$(ls parts)" "Test Issuing CA.pem"
@@ -179,6 +253,12 @@ out="$("$CT" bundle.pem --public 2>&1)"
 has "--public: a root not in the list"    "$out" "Other Root CA: not in the public root stores"
 out="$(CERTLOOK_CAFILE="$D/root.pem" "$CT" int.pem --public 2>&1)"
 has "--public: the root from the store"   "$out" "Test Root CA (the CA of 1, from the trust store): trusted by"
+# Two CAs with the same name in the trust store: the one that signed it.
+$O req -x509 -newkey rsa:2048 -nodes -keyout twin.key -out twin.pem -days 3650 -subj "/O=Test/CN=Test Root CA" \
+    -addext "basicConstraints=critical,CA:TRUE" 2>/dev/null
+cat twin.pem root.pem > twins.pem
+out="$(CERTLOOK_CAFILE="$D/twins.pem" "$CT" int.pem --public 2>&1)"
+has "--public: the right one of two CAs"  "$out" "Test Root CA (the CA of 1, from the trust store): trusted by"
 out="$("$CT" mixed.pem 2>&1)"
 case "$out" in *"Public root stores"*) bad "--public: only when asked" "$out" ;; *) ok "--public: only when asked" ;; esac
 unset CERTLOOK_CCADB_FILE
@@ -198,17 +278,28 @@ has "check: an incomplete chain"          "$(flat "$out")$rc" "CRIT  Chain: 1 (i
 cat server.pem int.pem other-root.pem > extra.pem
 out="$(CERTLOOK_CAFILE="$D/root.pem" "$CT" check extra.pem 2>&1)"; rc=$?
 has "check: a certificate of no chain"    "$(flat "$out")$rc" "certificate 3 (Other Root CA) is not in the chain of certificate 1.*1$"
+out="$("$CT" check cafirst.pem --name server.example.com 2>&1)"
+has "check: the server after another CA"  "$out" "server.example.com is one of the names of certificate 2"
+$O x509 -req -in server.csr -signkey server.key -out self.pem -days 300 -extfile ext.cnf -extensions leaf 2>/dev/null
+out="$("$CT" check self.pem 2>&1)"; rc=$?
+has "check: self-signed"                  "$(flat "$out")$rc" "WARN  Chain: 1 (self-signed: no CA signed it).*1$"
+has "details: self-signed, no root CA"    "$("$CT" show self.pem 1 2>&1)" "Signed by: *itself (self-signed)"
+out="$("$CT" check "$NAMES" --name 2001:db8::1 2>&1)"
+has "name: an IPv6 address, written short" "$out" "2001:db8::1 is one of the names of certificate 1"
+has "name: another IPv6 address"          "$("$CT" check "$NAMES" --name 2001:db8::2 2>&1)" "2001:db8::2 is not a name"
 out="$("$CT" check nosuchfile 2>&1)"; rc=$?
 has "check: unknown"                      "$(flat "$out")$rc" "no such file.*3$"
 
 # A wildcard, and the URL of the issuing CA (for --complete).
-cat >> ext.cnf <<'EOF2'
+WWW_PORT=$((20000 + RANDOM % 20000))
+cat >> ext.cnf <<EOF2
 [aia]
 basicConstraints = CA:FALSE
 subjectAltName = DNS:*.example.net, IP:127.0.0.1
-authorityInfoAccess = caIssuers;URI:http://127.0.0.1:${ENV::WWW_PORT}/int.der
+authorityInfoAccess = caIssuers;URI:http://127.0.0.1:${WWW_PORT}/int.der
+[ldap]
+authorityInfoAccess = caIssuers;URI:ldap://ca.example.com/CN=Test,caIssuers;URI:http://127.0.0.1:${WWW_PORT}/int.der
 EOF2
-WWW_PORT=$((20000 + RANDOM % 20000)); export WWW_PORT
 $O req -new -key server.key -out aia.csr -subj "/CN=wild.example.net" 2>/dev/null
 $O x509 -req -in aia.csr -CA int.pem -CAkey int.key -CAcreateserial -out aia.pem -days 397 -extfile ext.cnf -extensions aia 2>/dev/null
 out="$("$CT" check aia.pem --name a.example.net 2>&1)"
@@ -225,6 +316,10 @@ if command -v python3 >/dev/null 2>&1; then
     out="$(CERTLOOK_CAFILE="$D/root.pem" "$CT" aia.pem --complete 2>&1)"
     has "--complete: the CA downloaded"   "$out" "Downloaded (--complete): 2 (Test Issuing CA) from http://127.0.0.1"
     has "--complete: the chain complete"  "$out" "Chain: 1 > 2 (complete"
+    # A Microsoft CA gives an ldap URL first.
+    $O x509 -req -in aia.csr -CA int.pem -CAkey int.key -CAcreateserial -out ldap.pem -days 397 -extfile ext.cnf -extensions ldap 2>/dev/null
+    out="$(CERTLOOK_CAFILE="$D/root.pem" "$CT" ldap.pem --complete 2>&1)"
+    has "--complete: an ldap URL first"   "$out" "Downloaded (--complete): 2 (Test Issuing CA) from http://127.0.0.1"
     CERTLOOK_CAFILE="$D/root.pem" "$CT" save aia.pem aia-full.pem --complete 2>/dev/null
     out="$("$CT" aia-full.pem 2>&1)"
     has "--complete: save writes it"      "$out" "Test Issuing CA .* 2$"
@@ -238,7 +333,9 @@ fi
 # A TLS server: its name, and what it sends.
 TLS_PORT=$((20000 + RANDOM % 20000))
 cat int.pem root.pem > sent.pem
-$O s_server -accept "$TLS_PORT" -cert server.pem -key server.key -cert_chain sent.pem -quiet </dev/null >/dev/null 2>&1 & srv=$!
+# LibreSSL has no -cert_chain; it sends the chain it finds in -CAfile.
+if $O s_server -help 2>&1 | grep -q -- '-cert_chain'; then chain=-cert_chain; else chain=-CAfile; fi
+$O s_server -accept "$TLS_PORT" -cert server.pem -key server.key $chain sent.pem -quiet </dev/null >/dev/null 2>&1 & srv=$!
 for i in 1 2 3 4 5 6 7 8 9 10; do
     "$CT" "127.0.0.1:${TLS_PORT}" >/dev/null 2>&1 && break; sleep 0.5
 done
@@ -252,10 +349,17 @@ kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null
 
 out="$("$CT" -h 2>&1)"
 case "$out" in *"Usage:"*"check  OK"*) case "$out" in *"Examples:"*) bad "-h: short" "$out" ;; *) ok "-h: short" ;; esac ;; *) bad "-h: short" "$out" ;; esac
+has "-h: also without openssl"            "$(CERTLOOK_OPENSSL=/nosuch/openssl "$CT" -h 2>&1)" "Usage:"
+has "without openssl: said so"            "$(CERTLOOK_OPENSSL=/nosuch/openssl "$CT" mixed.pem 2>&1)" "openssl not found"
 has "--help: all of it"                   "$("$CT" save --help 2>&1)" "Examples:"
 
 out="$("$CT" nosuchfile 2>&1)"; rc=$?
 has "missing file: an error"              "$out$rc" "no such file"
+
+if [[ -n "$silent" ]]; then
+    wait "$waits"; kill "$quiet" 2>/dev/null; wait "$quiet" 2>/dev/null
+    has "a server that says nothing"      "$(flat "$(cat silent.out)")" "no certificate (no TLS on that port, or not reachable).*status 3$"
+fi
 
 echo; echo "${pass} passed, ${fail} failed ($("$CT" -V))"
 (( fail == 0 ))

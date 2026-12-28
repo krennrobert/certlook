@@ -5,6 +5,7 @@ using namespace System.Security.Cryptography.X509Certificates
 
 $ErrorActionPreference = 'Stop'
 $CT = Join-Path $PSScriptRoot 'certlook.ps1'
+$NAMES = Join-Path $PSScriptRoot 'test-names.pem'
 $D = Join-Path ([IO.Path]::GetTempPath()) ("certlook-test." + [IO.Path]::GetRandomFileName())
 New-Item -ItemType Directory -Path $D | Out-Null
 Push-Location $D
@@ -105,6 +106,13 @@ try {
     Has 'details: EC key' $out 'EC P-256'
     Has 'details: both usages' $out 'TLS Web Server Authentication, TLS Web Client Authentication'
     Has 'details: signed by the intermediate' $out ([regex]::Escape('certificate 3 (Test Issuing CA)'))
+    # Names: UTF-8, a comma, the user and not "Users", two values in one part.
+    $out = Run $NAMES
+    Has 'names: an umlaut and a comma' $out '  Größe, Server  '
+    Has 'names: an Active Directory user' $out '  Jane Doe  '
+    Has 'names: two values in one part' $out '  device1  '
+    Has 'names: every kind of name' (Run show $NAMES 1) ([regex]::Escape('DNS:names.example.com, URI:sip:names.example.com, email:admin@example.com, IP Address:192.0.2.10, IP Address:2001:db8::1'))
+    Has 'names: the user name of Active Directory' (Run show $NAMES 2) 'othername: UPN::jane@example\.com'
     # Fixed times.
     $tr = [CertificateRequest]::new('CN=times.example.com', $sk, [HashAlgorithmName]::SHA256)
     Save-Pem times.pem $tr.CreateSelfSigned([DateTimeOffset]'2026-01-02T03:04:05Z', [DateTimeOffset]'2049-06-07T08:09:10Z')
@@ -133,7 +141,8 @@ try {
     $env:CERTLOOK_CAFILE = Join-Path $D 'fake.pem'
     Has 'trust store: the name of the CA, another key' (Run server.pem) 'Test Issuing CA              missing'
     if ($IsWindows) {
-        # Windows keeps the CAs it has seen, and finds them for any chain.
+        # Windows keeps the CAs it has seen, and finds them for any chain:
+        # they are not its trust store.
         $env:CERTLOOK_CAFILE = Join-Path $D 'store.pem'
         Add-KeptCa $fake
         Has 'Windows store: another key, not in CERTLOOK_CAFILE' (Run server.pem) 'Test Issuing CA              missing'
@@ -143,7 +152,14 @@ try {
         Add-KeptCa $int
         Has 'Windows store: not used with CERTLOOK_CAFILE' (Run server.pem) 'Test Issuing CA              missing'
         Remove-Item Env:CERTLOOK_CAFILE
-        Has 'Windows store: used without it' (Run server.pem) 'Test Issuing CA              trust store'
+        Has 'Windows store: an intermediate CA it has kept' (Run server.pem) 'Test Issuing CA              missing'
+        $out = Run check server.pem; $rc = $LASTEXITCODE
+        Has 'Windows store: check says incomplete' "$out$rc" '(?s)CRIT  Chain: 1 \(incomplete.*2$'
+        # A root CA of Windows, by an intermediate CA that comes with Windows.
+        $roots = @(Get-ChildItem cert:\LocalMachine\Root).Subject
+        $c = Get-ChildItem cert:\LocalMachine\CA | Where-Object { $_ -is [X509Certificate2] -and $_.Subject -ne $_.Issuer -and $_.Issuer -in $roots -and $_.SignatureAlgorithm.FriendlyName -match '^sha(1|256|384)' } | Select-Object -First 1
+        if ($c) { Save-Pem windows.pem $c; Has 'Windows store: a root CA it trusts' (Run windows.pem) ' trust store\s' }
+        else { Ok 'Windows store: a root CA it trusts (skipped: nothing to test it with)' }
         Remove-KeptCa $fake; Remove-KeptCa $int
     }
     $env:CERTLOOK_CAFILE = Join-Path $D 'pw'
@@ -158,6 +174,10 @@ try {
     $c = [X509Certificate2Collection]::new(); $c.ImportFromPemFile((Join-Path $D chain.pem))
     Has 'save .pem: the server first' $c[0].Subject 'server\.example\.com'
     Has 'save .pem: three in it' "$($c.Count)" '^3$'
+    Save-Pem cafirst.pem $other, $server, $int, $root
+    Run save cafirst.pem cafirst-saved.pem | Out-Null
+    $c = [X509Certificate2Collection]::new(); $c.ImportFromPemFile((Join-Path $D cafirst-saved.pem))
+    Has 'save: the server before another CA' $c[0].Subject 'server\.example\.com'
     Run save mixed.pem noroot2.pem --no-root | Out-Null
     $c = [X509Certificate2Collection]::new(); $c.ImportFromPemFile((Join-Path $D noroot2.pem))
     Has 'save --no-root: two left' "$($c.Count)" '^2$'
@@ -182,7 +202,36 @@ try {
     Has 'save .pfx: a key of no certificate' (Run save mixed.pem x.pfx --key other.key --pass-file pw) 'belongs to none'
     Has 'save: no overwrite' (Run save mixed.pem chain.pem) 'exists'
 
+    # A password that cannot be read: an error, and no file with an open key.
+    Has 'save .pfx: no password file' (Run save mixed.pem nopass.pfx --key server.key --pass-file nosuchfile) 'cannot read the password file'
+    Set-Content empty '' -NoNewline
+    Has 'save .pfx: an empty password file' (Run save mixed.pem nopass.pfx --key server.key --pass-file empty) 'no password in its first line'
+    $pwsh = (Get-Process -Id $PID).Path
+    $out = $null | & $pwsh -NoProfile -File $CT save mixed.pem nopass.pfx --key server.key 2>&1 | Out-String; $rc = $LASTEXITCODE
+    Has 'save .pfx: no terminal to ask on' "$out$rc" '(?s)a PKCS#12 password is needed: --pass-file FILE.*1$'
+    $out = $null | & $pwsh -NoProfile -File $CT check server.pfx 2>&1 | Out-String; $rc = $LASTEXITCODE
+    Has 'check .pfx: no terminal to ask on' "$out$rc" '(?s)a PKCS#12 password is needed: --pass-file FILE.*3$'
+    Has 'save .pfx: none of them wrote a file' "$(Test-Path nopass.pfx)" 'False'
+    if (-not $IsWindows) {
+        $all = (Get-Item server.pfx, out.key).UnixFileMode
+        Has 'permissions: .key and .pfx' ($all -join ';') '^UserWrite, UserRead;UserWrite, UserRead$'
+    }
+
+    # Arguments: none is dropped silently, and no raw PowerShell error.
+    Has 'show: one N too many' (Run show mixed.pem 1 2) 'one SOURCE and one N'
+    Has 'show: no source' (Run show) 'Usage:'
+    Has 'split: no source' (Run split) 'certlook: split needs SOURCE'
+    $out = Run check; $rc = $LASTEXITCODE
+    Has 'check: no source' "$out$rc" '(?s)certlook: check needs a SOURCE.*3$'
+    Has 'check: --days without a number' (Run check mixed.pem --days) 'certlook: check: --days takes a number of days'
+    Has 'save: -n without a number' (Run save mixed.pem x.pem -n) 'certlook: save: -n needs a value'
+    Has 'save: a directory that is not there' (Run save mixed.pem nodir/x.pem) 'certlook: nodir/x\.pem: no such directory'
+    Run split nosuchfile newdir | Out-Null
+    Has 'split: no directory without a source' "$(Test-Path newdir)" 'False'
+
     Run split mixed.pem parts | Out-Null
+    # .NET has a current folder of its own, which is not PowerShell's.
+    Has 'split: the same again, from a folder of PowerShell' (Run split mixed.pem parts) 'Test Issuing CA\.pem: the same certificate is there already'
     Has 'split: named by CN' ((Get-ChildItem parts).Name -join ' ') 'Test Issuing CA\.pem'
     Has 'split: three files' "$((Get-ChildItem parts).Count)" '^3$'
     Run split mixed.pem parts-u -u | Out-Null
@@ -226,6 +275,11 @@ try {
     $out = Run check extra.pem; $rc = $LASTEXITCODE
     Has 'check: a certificate of no chain' "$out$rc" '(?s)certificate 3 \(Other Root CA\) is not in the chain of certificate 1.*1$'
     $env:CERTLOOK_CAFILE = Join-Path $D 'store.pem'
+    Has 'check: the server after another CA' (Run check cafirst.pem --name server.example.com) 'server\.example\.com is one of the names of certificate 2'
+    $out = Run check times.pem; $rc = $LASTEXITCODE
+    Has 'check: self-signed' "$out$rc" '(?s)WARN  Chain: 1 \(self-signed: no CA signed it\).*1$'
+    Has 'details: self-signed, no root CA' (Run show times.pem 1) 'Signed by: *itself \(self-signed\)'
+    Has 'name: an IPv6 address, written short' (Run check $NAMES --name 2001:db8::1) '2001:db8::1 is one of the names of certificate 1'
     $out = Run check nosuchfile; $rc = $LASTEXITCODE
     Has 'check: unknown' "$out$rc" '(?s)no such file.*3$'
 
@@ -241,7 +295,7 @@ try {
     $ar.CertificateExtensions.Add($san.Build())
     $ar.CertificateExtensions.Add([X509BasicConstraintsExtension]::new($false, $false, 0, $false))
     $ar.CertificateExtensions.Add([X509AuthorityKeyIdentifierExtension]::CreateFromCertificate($int, $true, $false))
-    $ar.CertificateExtensions.Add([X509AuthorityInformationAccessExtension]::new([string[]]@(), [string[]]@("http://localhost:$wp/int.der"), $false))
+    $ar.CertificateExtensions.Add([X509AuthorityInformationAccessExtension]::new([string[]]@(), [string[]]@('ldap://ca.example.com/CN=Test', "http://localhost:$wp/int.der"), $false))    # ldap first: as a Microsoft CA
     $aia = $ar.Create($int.SubjectName, [X509SignatureGenerator]::CreateForRSA($ik, [RSASignaturePadding]::Pkcs1), $now, $now.AddDays(397), [byte[]](9, 9, 9, 9))
     Save-Pem aia.pem $aia
     Has 'name: a wildcard' (Run check aia.pem --name a.example.net) 'a\.example\.net is one of the names'

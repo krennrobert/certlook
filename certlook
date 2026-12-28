@@ -100,39 +100,83 @@ if [[ -z "$OPENSSL" ]]; then
         command -v "$o" >/dev/null 2>&1 && { OPENSSL="$o"; break; }
     done
 fi
-[[ -n "$OPENSSL" ]] || die "openssl not found (set CERTLOOK_OPENSSL)"
 ossl() { "$OPENSSL" "$@"; }
+need_openssl() { command -v "$OPENSSL" >/dev/null 2>&1 || die "openssl not found (set CERTLOOK_OPENSSL)"; }
+# Names as RFC 2253, but UTF-8 as it is, not as \C3\B6.
+NAMEOPT="RFC2253,-esc_msb"
 
+UMASK="$(umask)" # for the files saved, but not .key and .pfx
 umask 077
 T="$(mktemp -d "${TMPDIR:-/tmp}/certlook.XXXXXX")" || die "cannot make a temporary directory"
 trap 'rm -rf "$T"' EXIT
 
 PASS_FILE=""
-NCERT=0          # certificates read: $T/c-001.pem ...
+PW=""            # the password ask_pass read
 CSR=""           # a CSR read
 KEY=""           # a private key read (unencrypted), or KEY_ENC=1
 KEY_ENC=0
+# The certificates read, from 1: the PEM file, the names, their CNs and the
+# dates as openssl gives them. Kept, as each openssl run takes time.
+NCERT=0
+PEM=() SUBJ=() ISS=() SCN=() ICN=() START=() END=()
 
 ###############################################################################
 # Reading
 ###############################################################################
 
-ask_pass() {    # PROMPT [twice]
-    local p q
-    if [[ -n "$PASS_FILE" ]]; then head -n 1 "$PASS_FILE" | tr -d '\r\n'; return; fi
-    [[ -r /dev/tty ]] || die "a PKCS#12 password is needed: --pass-file FILE"
-    printf '%s: ' "$1" >/dev/tty; IFS= read -rs p </dev/tty; printf '\n' >/dev/tty
-    if [[ "${2:-}" == twice ]]; then
-        printf 'Again: ' >/dev/tty; IFS= read -rs q </dev/tty; printf '\n' >/dev/tty
-        [[ "$p" == "$q" ]] || die "the two passwords differ"
+# ask_pass PROMPT [twice] - sets PW. Not for $(...): die must end certlook.
+ask_pass() {
+    local again
+    if [[ -n "$PASS_FILE" ]]; then
+        [[ -r "$PASS_FILE" && ! -d "$PASS_FILE" ]] || die "${PASS_FILE}: cannot read the password file"
+        PW=""; IFS= read -r PW < "$PASS_FILE"; PW="${PW%$'\r'}"
+        [[ -n "$PW" || "${2:-}" != twice ]] || die "${PASS_FILE}: no password in its first line"
+        return
     fi
-    printf '%s' "$p"
+    ( : </dev/tty ) 2>/dev/null || die "a PKCS#12 password is needed: --pass-file FILE"
+    printf '%s: ' "$1" >/dev/tty; IFS= read -rs PW </dev/tty; printf '\n' >/dev/tty
+    if [[ "${2:-}" == twice ]]; then
+        printf 'Again: ' >/dev/tty; IFS= read -rs again </dev/tty; printf '\n' >/dev/tty
+        [[ "$PW" == "$again" ]] || die "the two passwords differ"
+    fi
 }
 
-add_cert() {    # FILE [DER] - one certificate (PEM, or DER: LibreSSL needs told)
-    local out
-    NCERT=$((NCERT + 1)); out="$(printf '%s/c-%03d.pem' "$T" "$NCERT")"
-    ossl x509 ${2:+-inform "$2"} -in "$1" -out "$out" 2>/dev/null || { NCERT=$((NCERT - 1)); return 1; }
+# cn_of NAME - sets CN to the common name in it (the first one: an Active
+# Directory user also has CN=Users), or to all of NAME when it has none.
+RDN='^([^\\,+]|\\.)*'     # up to a comma or plus that is not escaped
+cn_of() {
+    local rest="$1" part
+    CN="$1"
+    while [[ -n "$rest" ]]; do
+        [[ "$rest" =~ $RDN ]]; part="${BASH_REMATCH[0]}"
+        if [[ "$part" == CN=?* ]]; then
+            CN="${part#CN=}"
+            [[ "$CN" != *\\* ]] || CN="$(printf '%s\n' "$CN" | sed 's/\\\([^0-9A-Fa-f]\)/\1/g')"
+            return
+        fi
+        rest="${rest:${#part}}"; rest="${rest:1}"
+    done
+}
+
+# add_cert FILE [DER] - one certificate (PEM, or DER: LibreSSL needs told).
+# On Windows openssl ends its lines with a carriage return: not kept.
+add_cert() {
+    local n=$((NCERT + 1)) f line v
+    printf -v f '%s/c-%03d.pem' "$T" "$n"
+    ossl x509 ${2:+-inform "$2"} -in "$1" -subject -issuer -startdate -enddate -nameopt "$NAMEOPT" >"$T/one" 2>/dev/null || return 1
+    while IFS= read -r line; do
+        line="${line%$'\r'}"; v="${line#*=}"; v="${v#"${v%%[! ]*}"}"
+        case "$line" in
+            subject=*)   SUBJ[n]="$v" ;;
+            issuer=*)    ISS[n]="$v" ;;
+            notBefore=*) START[n]="$v" ;;
+            notAfter=*)  END[n]="$v" ;;
+            *)           break ;;
+        esac
+    done <"$T/one"
+    tr -d '\r' <"$T/one" | sed -n '/^-----BEGIN /,$p' >"$f"
+    cn_of "${SUBJ[n]}"; SCN[n]="$CN"; cn_of "${ISS[n]}"; ICN[n]="$CN"
+    PEM[n]="$f"; NCERT=$n
 }
 
 # is_p12 FILE - a PKCS#12 file: a DER SEQUENCE starting with version 3.
@@ -167,12 +211,12 @@ read_pem() {
 }
 
 read_p12() {    # FILE
-    local pw legacy
-    pw="$(ask_pass "Password of ${1##*/}")"
+    local legacy
+    ask_pass "Password of ${1##*/}"
     for legacy in "" -legacy; do
         # shellcheck disable=SC2086
-        if printf '%s\n' "$pw" | ossl pkcs12 $legacy -in "$1" -passin stdin -nokeys -out "$T/p12.pem" 2>/dev/null; then
-            printf '%s\n' "$pw" | ossl pkcs12 $legacy -in "$1" -passin stdin -nocerts -nodes -out "$T/p12.key" 2>/dev/null
+        if printf '%s\n' "$PW" | ossl pkcs12 $legacy -in "$1" -passin stdin -nokeys -out "$T/p12.pem" 2>/dev/null; then
+            printf '%s\n' "$PW" | ossl pkcs12 $legacy -in "$1" -passin stdin -nocerts -nodes -out "$T/p12.key" 2>/dev/null
             read_pem "$T/p12.pem"
             [[ -s "$T/p12.key" ]] && read_pem "$T/p12.key"
             return 0
@@ -181,18 +225,30 @@ read_p12() {    # FILE
     die "${1}: cannot open the PKCS#12 file (wrong password?)"
 }
 
+# limit SECONDS COMMAND... - timeout, which macOS does not have.
+limit() {
+    local s="$1" pid i; shift
+    if command -v timeout >/dev/null 2>&1; then timeout "$s" "$@"; return; fi
+    "$@" & pid=$!
+    for (( i = 0; i < s * 5; i++ )); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+    kill "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+}
+
 read_remote() { # HOST:PORT
-    local host="${1%:*}" port="${1##*:}" to=""
+    local host="${1%:*}" port="${1##*:}"
+    # The name goes along (SNI), but not an address: LibreSSL refuses one.
+    local -a sni=(-servername "$host")
+    [[ ! "$host" =~ ^[0-9.]+$ ]] || sni=()
     REMOTE="$host"
-    command -v timeout >/dev/null 2>&1 && to="timeout 15"
-    # shellcheck disable=SC2086
-    $to "$OPENSSL" s_client -connect "${host}:${port}" -servername "$host" -showcerts \
+    limit 15 "$OPENSSL" s_client -connect "${host}:${port}" "${sni[@]}" -showcerts \
         </dev/null >"$T/remote" 2>/dev/null
     read_pem "$T/remote" && (( NCERT > 0 )) || die "${1}: no certificate (no TLS on that port, or not reachable)"
 }
 
 load() {        # SOURCE
     local src="$1" f
+    need_openssl
     case "$src" in
         https://*) src="${src#https://}"; src="${src%%/*}"; [[ "$src" == *:* ]] || src="${src}:443"; read_remote "$src"; return ;;
     esac
@@ -221,24 +277,28 @@ load() {        # SOURCE
 # Fields
 ###############################################################################
 
-cf()        { printf '%s/c-%03d.pem' "$T" "$1"; }
-subject()   { ossl x509 -in "$(cf "$1")" -noout -subject -nameopt RFC2253 | sed 's/^subject= *//'; }
-issuer()    { ossl x509 -in "$(cf "$1")" -noout -issuer  -nameopt RFC2253 | sed 's/^issuer= *//'; }
-dn_cn()     { local cn; cn="$(printf '%s\n' "$1" | sed -n 's/^\(.*,\)\{0,1\}CN=\([^,]*\).*$/\2/p')"; printf '%s' "${cn:-$1}"; }
-fp()        { ossl x509 -in "$(cf "$1")" -noout -fingerprint "-$2" | sed 's/^.*=//'; }
-pubhash()   { ossl "$@" -pubout 2>/dev/null | ossl dgst -sha256 | sed 's/^.*= *//'; }
-cert_pub()  { ossl x509 -in "$1" -noout -pubkey 2>/dev/null | ossl dgst -sha256 | sed 's/^.*= *//'; }
-key_pub()   { pubhash pkey -in "$1"; }
-csr_pub()   { pubhash req -in "$1" -noout; }
+fp()        { ossl x509 -in "${PEM[$1]}" -noout -fingerprint "-$2" | sed 's/^.*=//'; }
+cert_pub()  { ossl x509 -in "${PEM[$1]}" -noout -pubkey 2>/dev/null; }
+key_pub()   { ossl pkey -in "$1" -pubout 2>/dev/null; }
+csr_pub()   { ossl req -in "$1" -noout -pubkey 2>/dev/null; }
 
-# date_of FIELD N - "EPOCH YYYY-MM-DD HH:MM:SS" (UTC) of notBefore/notAfter (no GNU date).
-date_of() {
-    ossl x509 -in "$(cf "$2")" -noout "-$1" | sed 's/^[^=]*=//' | awk '{
-        m = (index("JanFebMarAprMayJunJulAugSepOctNovDec", $1) + 2) / 3; d = $2; y = $4
-        split($3, t, ":"); yy = y - (m <= 2); era = int(yy / 400); yoe = yy - era * 400
-        doy = int((153 * ((m + 9) % 12) + 2) / 5) + d - 1
-        days = era * 146097 + yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy - 719468
-        printf "%d %04d-%02d-%02d %s\n", days * 86400 + t[1] * 3600 + t[2] * 60 + t[3], y, m, d, $3 }'
+# text FILE.pem - sets TEXT to a file with openssl's text of it (made once).
+text() {
+    TEXT="${1%.pem}.txt"
+    [[ -s "$TEXT" ]] || ossl x509 -in "$1" -noout -text 2>/dev/null | tr -d '\r' >"$TEXT"
+}
+
+# when DATE - openssl's "Jan  2 03:04:05 2026 GMT": sets WHEN to the seconds
+# since 1970, DAY to "2026-01-02" and TIME to "03:04:05" (no GNU date).
+when() {
+    local mon d y m yy era yoe doy
+    read -r mon d TIME y _ <<< "$1"
+    m="JanFebMarAprMayJunJulAugSepOctNovDec"; m="${m%%"$mon"*}"; m=$(( ${#m} / 3 + 1 ))
+    yy=$(( y - (m <= 2) )); era=$(( yy / 400 )); yoe=$(( yy - era * 400 ))
+    doy=$(( (153 * ((m + 9) % 12) + 2) / 5 + d - 1 ))
+    WHEN=$(( (era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468) * 86400
+             + 10#${TIME:0:2} * 3600 + 10#${TIME:3:2} * 60 + 10#${TIME:6:2} ))
+    printf -v DAY '%04d-%02d-%02d' "$y" "$m" "$d"
 }
 
 ext() {         # TEXTFILE NAME - the line after "X509v3 NAME:"
@@ -264,78 +324,100 @@ keyinfo() {
     esac
 }
 
-is_ca()   { ossl x509 -in "$(cf "$1")" -noout -text | grep -A1 'Basic Constraints' | grep -q 'CA:TRUE'; }
-is_root() { [[ "$(subject "$1")" == "$(issuer "$1")" ]]; }
+ISCA=()
+is_ca() {
+    if [[ -z "${ISCA[$1]:-}" ]]; then
+        text "${PEM[$1]}"; ISCA[$1]=0
+        [[ "$(ext "$TEXT" "Basic Constraints")" != *CA:TRUE* ]] || ISCA[$1]=1
+    fi
+    [[ "${ISCA[$1]}" == 1 ]]
+}
+is_root() { [[ "${SUBJ[$1]}" == "${ISS[$1]}" ]]; }
 kind() {
     if is_ca "$1"; then if is_root "$1"; then echo "root CA"; else echo "intermediate"; fi
     else echo "end entity"; fi
 }
 
-# signs J I - certificate J signed certificate I.
-# The signature is checked with openssl verify where it can check against
-# an intermediate CA (-partial_chain); LibreSSL cannot: there the issuer's
-# name and, when both are there, the key identifiers decide.
-signs() {
-    local a k
-    [[ "$(subject "$1")" == "$(issuer "$2")" ]] || return 1
-    if has_partial; then
-        ossl verify -no_check_time -partial_chain -CAfile "$(cf "$1")" "$(cf "$2")" >/dev/null 2>&1 \
-            || ossl verify -partial_chain -CAfile "$(cf "$1")" "$(cf "$2")" >/dev/null 2>&1
-        return
+# ca_found CAFILE I - a CA in that PEM file signed certificate I: openssl
+# verify finds it and the signature is right. An expired or otherwise
+# failing chain still counts; not a CA that is not there (error 20), nor
+# one with the right name and another key (7 and 30). LibreSSL, without
+# -partial_chain, goes on to the CA above (depth 1) once it has found one.
+# WRONG_KEY: 1 when there was one with another key.
+ca_found() {
+    local out bad='error (7|20|30) at 0 depth'
+    if [[ -z "$VERIFY" ]]; then
+        VERIFY="verify"; out="$(ossl verify -help 2>&1)"
+        [[ "$out" != *-partial_chain* ]] || VERIFY="${VERIFY} -partial_chain"
+        # Only that file: not openssl's default folder as well.
+        [[ "$out" != *-no-CApath* ]] || VERIFY="${VERIFY} -no-CApath -no-CAstore"
     fi
-    a="$(keyid "$2" "Authority Key Identifier")"; k="$(keyid "$1" "Subject Key Identifier")"
-    [[ -z "$a" || -z "$k" || "$a" == "$k" ]]
+    [[ "$VERIFY" == *-partial_chain* ]] || bad="${bad}|error 7 at 1 depth"
+    # shellcheck disable=SC2086
+    out="$(ossl $VERIFY -CAfile "$1" "${PEM[$2]}" 2>&1)"
+    [[ "$out" == *"error 7 at"* ]] && WRONG_KEY=1 || WRONG_KEY=0
+    ! grep -qE "$bad" <<< "$out"
 }
-has_partial() { # this openssl knows -partial_chain
-    [[ -n "${PARTIAL:-}" ]] || { PARTIAL=no; ossl verify -help 2>&1 | grep -q -- '-partial_chain' && PARTIAL=yes; }
-    [[ "$PARTIAL" == yes ]]
-}
-keyid() {       # N NAME - a key identifier extension, without "keyid:"
-    ossl x509 -in "$(cf "$1")" -noout -text > "$T/kid.txt" 2>/dev/null
-    ext "$T/kid.txt" "$2" | sed 's/^keyid://; s/[[:space:]]//g' | tr '[:lower:]' '[:upper:]'
-}
+VERIFY="" WRONG_KEY=0
 
-PARENT=()       # PARENT[i]: the certificate in SOURCE that signed i, or 0
+# chain_links - who signed what. PARENT[i]: the certificate in SOURCE that
+# signed i, or 0. STARTS: the certificates that signed none of the others,
+# where the chains start; a server or client certificate before a CA. LEAF:
+# the server or client certificate (the first one), or empty.
+PARENT=() STARTS="" LEAF=""
 chain_links() {
-    local i j
+    local i j signers=" " cas=""
+    STARTS="" LEAF=""
     for (( i = 1; i <= NCERT; i++ )); do
         PARENT[i]=0
         is_root "$i" && continue
         for (( j = 1; j <= NCERT; j++ )); do
-            (( j != i )) && signs "$j" "$i" && { PARENT[i]=$j; break; }
+            (( j != i )) && [[ "${SUBJ[j]}" == "${ISS[i]}" ]] && ca_found "${PEM[j]}" "$i" \
+                && { PARENT[i]=$j; signers="${signers}${j} "; break; }
         done
+    done
+    for (( i = 1; i <= NCERT; i++ )); do
+        [[ "$signers" != *" $i "* ]] || continue
+        if is_ca "$i"; then cas="${cas} ${i}"; else STARTS="${STARTS} ${i}"; LEAF="${LEAF:-$i}"; fi
+    done
+    STARTS="${STARTS}${cas}"
+}
+
+# chain_of N - sets CHAIN to N and the certificates above it in this source:
+# "1 2 3", and TOP to the last one.
+chain_of() {
+    TOP="$1" CHAIN="$1"
+    while (( PARENT[TOP] > 0 )) && [[ " $CHAIN " != *" ${PARENT[TOP]} "* ]]; do
+        TOP=${PARENT[TOP]}; CHAIN="${CHAIN} ${TOP}"
     done
 }
 
 # chains - one line per chain: "1 > 2 > 3" from the certificate to the top.
 chains() {
-    local i k start line seen
-    for (( start = 1; start <= NCERT; start++ )); do
-        for (( k = 1; k <= NCERT; k++ )); do (( PARENT[k] == start )) && continue 2; done
-        line="$start" i=$start seen=" $start "
-        while (( PARENT[i] > 0 )) && [[ "$seen" != *" ${PARENT[i]} "* ]]; do
-            i=${PARENT[i]}; line="${line} > ${i}"; seen="${seen}${i} "
-        done
-        if is_root "$i"; then line="${line} (complete: it ends at a root CA in this source)"
-        elif in_store "$i"; then line="${line} (complete: ${i} is signed by $(dn_cn "$(issuer "$i")"), in this computer's trust store)"
-        elif [[ -z "$(store_file)" ]]; then line="${line} (incomplete: ${i} is signed by $(dn_cn "$(issuer "$i")"), which is not in this source)"
-        else line="${line} (incomplete: ${i} is signed by $(dn_cn "$(issuer "$i")"), which is neither in this source nor in this computer's trust store)"; fi
-        echo "$line"
+    local start by
+    for start in $STARTS; do
+        chain_of "$start"; by="${TOP} is signed by ${ICN[TOP]}"
+        if is_root "$TOP"; then
+            if [[ "$TOP" == "$start" ]] && ! is_ca "$TOP"; then by="self-signed: no CA signed it"
+            else by="complete: it ends at a root CA in this source"; fi
+        elif in_store "$TOP"; then by="complete: ${by}, in this computer's trust store"
+        elif [[ -z "$STORE" ]]; then by="incomplete: ${by}, which is not in this source"
+        else by="incomplete: ${by}, which is neither in this source nor in this computer's trust store"; fi
+        echo "${CHAIN// / > } (${by})"
     done
 }
 
 # ordered [N...] - the certificate numbers in chain order (each followed by
 # the one that signed it); the rest in their order.
 ordered() {
-    local want=" ${*} " out=" " line n
-    [[ $# -gt 0 ]] || want=" $(seq_all) "
-    while IFS= read -r line; do
-        for n in ${line%% (*}; do
-            [[ "$n" == ">" ]] && continue
-            [[ "$want" == *" $n "* && "$out" != *" $n "* ]] && out="${out}${n} "
-        done
-    done < <(chains)
-    for n in $want; do [[ "$out" == *" $n "* ]] || out="${out}${n} "; done
+    local want out=" " start n
+    [[ $# -gt 0 ]] || set -- $(seq_all)
+    want=" $* "
+    for start in $STARTS; do
+        chain_of "$start"
+        for n in $CHAIN; do [[ "$want" == *" $n "* && "$out" != *" $n "* ]] && out="${out}${n} "; done
+    done
+    for n in "$@"; do [[ "$out" == *" $n "* ]] || out="${out}${n} "; done
     echo $out
 }
 seq_all() { local i s=""; for (( i = 1; i <= NCERT; i++ )); do s="$s $i"; done; echo $s; }
@@ -344,68 +426,88 @@ seq_all() { local i s=""; for (( i = 1; i <= NCERT; i++ )); do s="$s $i"; done; 
 # This computer's trust store
 ###############################################################################
 
-# store_file - a PEM file of the CA certificates this computer trusts
-# (printed; empty when none is found). CERTLOOK_CAFILE wins. macOS: the
+# find_store - sets STORE to a PEM file of the CA certificates this computer
+# trusts (empty when none is found). CERTLOOK_CAFILE wins. macOS: the
 # system roots and those an administrator added (Keychain). Elsewhere:
 # openssl's own file, then the usual places of Linux, BSD and Git for
 # Windows.
 STORE="" STORE_DONE=0
-store_file() {
+find_store() {
     local f d
-    if (( ! STORE_DONE )); then
-        STORE_DONE=1
-        if [[ -n "${CERTLOOK_CAFILE+x}" ]]; then
-            [[ -r "$CERTLOOK_CAFILE" ]] && grep -q -- '-----BEGIN CERTIFICATE-----' "$CERTLOOK_CAFILE" && STORE="$CERTLOOK_CAFILE"
-        elif [[ "$(uname -s 2>/dev/null)" == Darwin ]] && command -v security >/dev/null 2>&1; then
-            security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain \
-                /Library/Keychains/System.keychain > "$T/store.pem" 2>/dev/null
-            [[ -s "$T/store.pem" ]] && STORE="$T/store.pem"
-        else
-            d="$(ossl version -d 2>/dev/null | sed -n 's/^OPENSSLDIR: *"\(.*\)"$/\1/p')"
-            for f in "${SSL_CERT_FILE:-}" "${d:+$d/cert.pem}" /etc/ssl/certs/ca-certificates.crt \
-                     /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/ca-bundle.pem /etc/ssl/cert.pem \
-                     /mingw64/etc/ssl/certs/ca-bundle.crt /usr/ssl/certs/ca-bundle.crt; do
-                [[ -n "$f" && -s "$f" ]] && { STORE="$f"; break; }
-            done
-        fi
+    (( ! STORE_DONE )) || return 0
+    STORE_DONE=1
+    if [[ -n "${CERTLOOK_CAFILE+x}" ]]; then
+        [[ -r "$CERTLOOK_CAFILE" ]] && grep -q -- '-----BEGIN CERTIFICATE-----' "$CERTLOOK_CAFILE" && STORE="$CERTLOOK_CAFILE"
+    elif [[ "$(uname -s 2>/dev/null)" == Darwin ]] && command -v security >/dev/null 2>&1; then
+        security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain \
+            /Library/Keychains/System.keychain > "$T/store.pem" 2>/dev/null
+        [[ -s "$T/store.pem" ]] && STORE="$T/store.pem"
+    else
+        d="$(ossl version -d 2>/dev/null | sed -n 's/^OPENSSLDIR: *"\(.*\)"$/\1/p')"
+        for f in "${SSL_CERT_FILE:-}" "${d:+$d/cert.pem}" /etc/ssl/certs/ca-certificates.crt \
+                 /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/ca-bundle.pem /etc/ssl/cert.pem \
+                 /mingw64/etc/ssl/certs/ca-bundle.crt /usr/ssl/certs/ca-bundle.crt; do
+            [[ -n "$f" && -s "$f" ]] && { STORE="$f"; break; }
+        done
     fi
-    printf '%s' "$STORE"
+    return 0
 }
 
 # store_where - where the trust store is, for messages.
 store_where() {
-    if [[ -n "${CERTLOOK_CAFILE+x}" ]]; then printf '%s' "$CERTLOOK_CAFILE"
-    elif [[ "$(store_file)" == "$T/store.pem" ]]; then printf 'the macOS Keychain'
-    else store_file; fi
+    if [[ "$STORE" == "$T/store.pem" ]]; then printf 'the macOS Keychain'; else printf '%s' "$STORE"; fi
 }
 
 # in_store N - the CA that signed certificate N is in this computer's trust
-# store (openssl finds an issuer for it there; an expired or otherwise
-# failing chain still counts, an issuer that is not found does not, nor one
-# with the right name and another key: errors 20, 7 and 30).
-# Cached in INSTORE[N]: 1 yes, 0 no; 2 when there is no trust store.
+# store. Cached in INSTORE[N]: 1 yes, 0 no.
 INSTORE=()
 in_store() {
-    local s out
     if [[ -z "${INSTORE[$1]:-}" ]]; then
-        s="$(store_file)"
-        if [[ -z "$s" ]]; then INSTORE[$1]=2
-        else
-            # Only that file: not openssl's default folder as well.
-            [[ -n "${NODEF+x}" ]] || { NODEF=""; ossl verify -help 2>&1 | grep -q -- '-no-CApath' && NODEF="-no-CApath -no-CAstore"; }
-            # -partial_chain: so that the signature is checked also when the
-            # CA above the issuer is not there.
-            out="$(ossl verify $(has_partial && echo -partial_chain) $NODEF -CAfile "$s" "$(cf "$1")" 2>&1)"
-            if grep -q ': OK$' <<< "$out" || ! grep -qE 'error 20 |unable to get local issuer|error (7|30) at 0 depth' <<< "$out"; then INSTORE[$1]=1
-            else INSTORE[$1]=0; fi
+        find_store; INSTORE[$1]=0
+        if [[ -z "$STORE" ]]; then :
+        elif ca_found "$STORE" "$1"; then INSTORE[$1]=1
+        # Of two CAs with the same name, openssl can try only the wrong one.
+        elif (( WRONG_KEY )) && store_ca "$1" "$T/up.pem"; then INSTORE[$1]=1
         fi
     fi
     [[ "${INSTORE[$1]}" == 1 ]]
 }
+# look_up - in_store for the top of every chain, once: chains, up_of and
+# others run in $(...), which would forget the answer.
+look_up() {
+    local i
+    find_store
+    for (( i = 1; i <= NCERT; i++ )); do is_root "$i" || (( PARENT[i] > 0 )) || in_store "$i"; done
+    return 0
+}
+
+# store_ca N OUT - the CA of the trust store that signed certificate N, as
+# PEM in OUT. One openssl run gives the store with the names; the signature
+# decides between CAs of the same name.
+store_ca() {
+    local want f
+    rm -rf "$T/store"; mkdir "$T/store"
+    want="$(ossl crl2pkcs7 -nocrl -certfile "${PEM[$1]}" | ossl pkcs7 -print_certs -noout | sed -n 's/^issuer=//p')"
+    ossl crl2pkcs7 -nocrl -certfile "$STORE" | ossl pkcs7 -print_certs | tr -d '\r' | want="$want" awk -v d="$T/store" '
+        /^subject=/ { ok = (substr($0, 9) == ENVIRON["want"]) }
+        ok && /^-----BEGIN / { f = sprintf("%s/%d.pem", d, ++n) }
+        f != "" { print > f }
+        /^-----END / { if (f != "") close(f); f = "" }'
+    for f in "$T/store"/*.pem; do
+        [[ -f "$f" ]] && ca_found "$f" "$1" && { cp "$f" "$2"; return 0; }
+    done
+    return 1
+}
 
 # issuer_url N - where the CA certificate that signed N can be downloaded
 # (its Authority Information Access), if the certificate says.
-issuer_url() { ossl x509 -in "$(cf "$1")" -noout -text | sed -n 's/^ *CA Issuers - URI://p' | head -n 1; }
+# An http URL goes first: a Microsoft CA often gives an ldap one before it.
+issuer_url() {
+    text "${PEM[$1]}"
+    awk 'sub(/^ *CA Issuers - URI:/, "") { if (tolower($0) ~ /^https?:/) { u = $0; exit } if (u == "") u = $0 }
+         END { if (u != "") print u }' "$TEXT"
+}
+is_http() { [[ "$(lower "$1")" =~ ^https?:// ]]; }
 
 ###############################################################################
 # The public root stores (--public): the CCADB list
@@ -482,38 +584,26 @@ public_line() {
     else echo "   ${2}: in none of the public root stores${out:+ (${out})}"; fi
 }
 
-# store_cert DN OUT - the certificate with that subject in this computer's
-# trust store, as PEM in OUT.
-store_cert() {
-    local s n f
-    s="$(store_file)"; [[ -n "$s" ]] || return 1
-    mkdir -p "$T/store"
-    [[ -e "$T/store/.split" ]] || { awk -v d="$T/store" '/-----BEGIN CERTIFICATE-----/{n++; f=sprintf("%s/%05d.pem", d, n)} n{print > f} /-----END CERTIFICATE-----/{close(f)}' "$s"; touch "$T/store/.split"; }
-    for f in "$T/store"/*.pem; do
-        [[ -e "$f" ]] || continue
-        [[ "$(ossl x509 -in "$f" -noout -subject -nameopt RFC2253 2>/dev/null | sed 's/^subject= *//')" == "$1" ]] && { cp "$f" "$2"; return 0; }
-    done
-    return 1
-}
-
 # show_public - for each root CA of the source, and the root of the trust
 # store that signs its top: the public root stores that include it.
 show_public() {
     local i any=0 fp
     CCADB="$(ccadb_file)" || return 0
-    [[ -n "$(head -n 1 "$CCADB" | grep -i 'SHA-256 Fingerprint')" ]] || { note "${CCADB} has no column 'SHA-256 Fingerprint': not the CCADB list"; return 0; }
+    head -n 1 "$CCADB" | grep -qi 'SHA-256 Fingerprint' || { note "${CCADB} has no column 'SHA-256 Fingerprint': not the CCADB list"; return 0; }
     echo " Public root stores (CCADB list of $(date -r "$CCADB" +%Y-%m-%d 2>/dev/null)):"
     for (( i = 1; i <= NCERT; i++ )); do
-        fp="$(fp "$i" sha256 | tr -d ':')"
-        if is_root "$i"; then public_line "$fp" "${i} $(dn_cn "$(subject "$i")")"; any=1
-        elif (( PARENT[i] == 0 )) && in_store "$i" && store_cert "$(issuer "$i")" "$T/up.pem"; then
+        if is_root "$i"; then public_line "$(fp "$i" sha256 | tr -d ':')" "${i} ${SCN[i]}"; any=1
+        elif (( PARENT[i] == 0 )) && in_store "$i" && store_ca "$i" "$T/up.pem"; then
             fp="$(ossl x509 -in "$T/up.pem" -noout -fingerprint -sha256 | sed 's/^.*=//' | tr -d ':')"
-            public_line "$fp" "$(dn_cn "$(issuer "$i")") (the CA of ${i}, from the trust store)"; any=1
+            public_line "$fp" "${ICN[i]} (the CA of ${i}, from the trust store)"; any=1
         fi
     done
     (( any )) || echo "   no root CA to look up (the source and this computer's trust store have none for it)"
     echo
 }
+
+# need_value COMMAND OPTION [VALUE] - an option that takes a value has one.
+need_value() { [[ -n "${3:-}" ]] || die "${1}: ${2} needs a value (certlook -h)"; }
 
 # up_of N - the "Signed by" column: itself, a number, "trust store" or
 # "missing".
@@ -526,8 +616,8 @@ up_of() {
 
 key_matches() { # KEYFILE - the numbers of the certificates it belongs to
     local h i s=""
-    h="$(key_pub "$1")"
-    for (( i = 1; i <= NCERT; i++ )); do [[ "$(cert_pub "$(cf "$i")")" == "$h" ]] && s="$s $i"; done
+    h="$(key_pub "$1")"; [[ -n "$h" ]] || return 0
+    for (( i = 1; i <= NCERT; i++ )); do [[ "$(cert_pub "$i")" == "$h" ]] && s="$s $i"; done
     echo $s
 }
 
@@ -538,50 +628,53 @@ key_matches() { # KEYFILE - the numbers of the certificates it belongs to
 REMOTE=""       # the host name, when SOURCE is a TLS server
 FETCHED=()      # FETCHED[i]: the URL certificate i was downloaded from (--complete)
 
-# chain_of N - N and the certificates above it in this source: "1 2 3".
-chain_of() {
-    local i="$1" s=" $1 " out="$1"
-    while (( PARENT[i] > 0 )) && [[ "$s" != *" ${PARENT[i]} "* ]]; do
-        i=${PARENT[i]}; s="${s}${i} "; out="${out} ${i}"
-    done
-    echo "$out"
-}
-# leaf - the server or client certificate: the start of the first chain,
-# when it is no CA.
-leaf() {
-    local n; n="$(ordered)"; n="${n%% *}"
-    [[ -n "$n" ]] && ! is_ca "$n" && echo "$n"
-}
 # sans N - the names of certificate N, one per line: DNS:... or IP:...
 sans() {
-    ossl x509 -in "$(cf "$1")" -noout -text > "$T/san.txt"
-    ext "$T/san.txt" "Subject Alternative Name" | tr ',' '\n' \
+    text "${PEM[$1]}"
+    ext "$TEXT" "Subject Alternative Name" | tr ',' '\n' \
         | sed 's/^ *//; s/^IP Address:/IP:/' | grep -E '^(DNS|IP):'
+}
+# ip6 ADDRESS - an IPv6 address the way openssl writes it, with every part
+# (2001:db8:0:0:0:0:0:1), in small letters.
+ip6() {
+    local a g n out=""
+    a="$(lower "$1")"
+    if [[ "$a" =~ ^[0-9a-f:]+$ && "$a" == *::* ]]; then
+        g="${a//[^:]/}"; n=$(( 8 - ${#g} ))       # how many parts "::" stands for
+        [[ "$a" != ::* ]] || a="0${a}"
+        [[ "$a" != *:: ]] || a="${a}0"
+        g=":"; while (( n-- > 0 )); do g="${g}0:"; done
+        a="${a/::/$g}"
+    fi
+    if [[ "$a" =~ ^[0-9a-f]+(:[0-9a-f]+)+$ ]]; then
+        for g in ${a//:/ }; do printf -v g '%x' "0x$g"; out="${out}:${g}"; done
+        a="${out#:}"
+    fi
+    printf '%s' "$a"
 }
 # name_match N NAME - "san" when NAME is one of its names (a wildcard
 # covers one label), "cn" when only the CN has it and there are no SANs.
 name_match() {
     local want s h ip=0 list
     want="$(lower "${2%.}")"
-    [[ "$want" =~ ^[0-9.]+$ || "$want" == *:* ]] && ip=1
+    [[ "$want" =~ ^[0-9.]+$ || "$want" == *:* ]] && { ip=1; want="$(ip6 "$want")"; }
     list="$(sans "$1")"
     while IFS= read -r s; do
         case "$s" in
-            IP:*)  (( ip )) && [[ "$(lower "${s#IP:}")" == "$want" ]] && { echo san; return; } ;;
+            IP:*)  (( ip )) && [[ "$(ip6 "${s#IP:}")" == "$want" ]] && { echo san; return; } ;;
             DNS:*) (( ip )) && continue
                    h="$(lower "${s#DNS:}")"
                    [[ "$h" == "$want" ]] && { echo san; return; }
                    [[ "$h" == "*."* && "$want" == *.* && "${want#*.}" == "${h#\*.}" ]] && { echo san; return; } ;;
         esac
     done <<< "$list"
-    [[ -z "$list" && "$(lower "$(dn_cn "$(subject "$1")")")" == "$want" ]] && echo cn
+    [[ -z "$list" && "$(lower "${SCN[$1]}")" == "$want" ]] && echo cn
     return 0
 }
 # name_finding NAME - one finding about NAME and the server or client
 # certificate.
 name_finding() {
-    local l names
-    l="$(leaf)"
+    local l="$LEAF" names
     [[ -n "$l" ]] || { echo "CRIT name ${1}: there is no server or client certificate to check it in"; return; }
     case "$(name_match "$l" "$1")" in
         san) echo "OK   name ${1} is one of the names of certificate ${l}" ;;
@@ -594,41 +687,39 @@ name_finding() {
 # sends them (or a file holds them): the server or client certificate
 # first, then each CA in turn, nothing else.
 sent_findings() {
-    local l c n i want="" k=0 top
-    l="$(leaf)"; [[ -n "$l" ]] || return 0
-    c="$(chain_of "$l")"
+    local l="$LEAF" c n i want="" k=0
+    [[ -n "$l" && -z "${FETCHED[*]:-}" ]] || return 0
+    chain_of "$l"; c="$CHAIN"
     for n in $c; do k=$((k + 1)); want="${want}${want:+ }${k}"; done
-    [[ -n "${FETCHED[*]:-}" ]] && return 0
     if [[ "$c" != "$want" ]]; then
         if [[ -n "$REMOTE" ]]; then echo "WARN sent not in chain order (${c// / > }): clients expect the server certificate first, then each CA in turn"
         else echo "WARN sent not in chain order (${c// / > }): save writes them in chain order"; fi
     fi
     for (( i = 1; i <= NCERT; i++ )); do
-        [[ " $c " == *" $i "* ]] || echo "WARN sent certificate ${i} ($(dn_cn "$(subject "$i")")) is not in the chain of certificate ${l}"
+        [[ " $c " == *" $i "* ]] || echo "WARN sent certificate ${i} (${SCN[i]}) is not in the chain of certificate ${l}"
     done
-    top="${c##* }"
-    [[ -n "$REMOTE" ]] && is_root "$top" && (( top != l )) \
-        && echo "NOTE sent the server sends the root CA (${top}): clients do not need it, they have their own"
+    [[ -n "$REMOTE" ]] && is_root "$TOP" && (( TOP != l )) \
+        && echo "NOTE sent the server sends the root CA (${TOP}): clients do not need it, they have their own"
     return 0
 }
 # findings DAYS NAME - every finding, one per line: OK, NOTE, WARN or CRIT,
 # what it is about (cert, chain, name, sent), and the text.
 findings() {
-    local days="$1" name="$2" now i e d left what c
+    local days="$1" name="$2" now i left what c
     now="$(date -u +%s)"
     for (( i = 1; i <= NCERT; i++ )); do
-        what="certificate ${i} ($(dn_cn "$(subject "$i")"))"
-        read -r e d _ <<< "$(date_of enddate "$i")"
-        left=$(( (e - now) / 86400 ))
-        if (( e <= now )); then echo "CRIT cert ${what}: expired on ${d}"
-        elif (( left < days )); then echo "WARN cert ${what}: expires on ${d}, in ${left} days"
-        else echo "OK   cert ${what}: expires on ${d} (${left} days)"; fi
-        read -r e d _ <<< "$(date_of startdate "$i")"
-        (( e > now )) && echo "CRIT cert ${what}: not valid before ${d}"
+        what="certificate ${i} (${SCN[i]})"
+        when "${END[i]}"; left=$(( (WHEN - now) / 86400 ))
+        if (( WHEN <= now )); then echo "CRIT cert ${what}: expired on ${DAY}"
+        elif (( left < days )); then echo "WARN cert ${what}: expires on ${DAY}, in ${left} days"
+        else echo "OK   cert ${what}: expires on ${DAY} (${left} days)"; fi
+        when "${START[i]}"
+        (( WHEN > now )) && echo "CRIT cert ${what}: not valid before ${DAY}"
     done
     while IFS= read -r c; do
         case "$c" in
-            *"(incomplete"*) echo "CRIT chain ${c}" ;;
+            *"(incomplete: "*) echo "CRIT chain ${c}" ;;
+            *"(self-signed: "*) echo "WARN chain ${c}" ;;
             ?*) echo "OK   chain ${c}" ;;
         esac
     done < <(chains)
@@ -646,9 +737,9 @@ complete() {
     for (( round = 0; round < 5; round++ )); do
         n0=$NCERT
         for (( i = 1; i <= n0; i++ )); do
-            [[ "$(up_of "$i")" == missing ]] || continue
+            if is_root "$i" || (( PARENT[i] > 0 )) || in_store "$i"; then continue; fi
             u="$(issuer_url "$i")"
-            [[ "$u" == http://* || "$u" == https://* ]] || continue
+            is_http "$u" || continue
             [[ "$seen" == *" $u "* ]] && continue
             seen="${seen}${u} "
             f="$T/aia-${round}-${i}"
@@ -660,7 +751,7 @@ complete() {
             for (( k = k + 1; k <= NCERT; k++ )); do FETCHED[k]="$u"; done
         done
         (( NCERT > n0 )) || break
-        chain_links
+        chain_links; look_up
     done
 }
 
@@ -670,19 +761,26 @@ complete() {
 
 row() { printf '  %-12s %s\n' "$1:" "$2"; }
 
+# cell TEXT WIDTH - sets CELL to TEXT, cut or filled to WIDTH letters (printf
+# counts bytes, and an umlaut has two).
+cell() {
+    CELL="$1"
+    (( ${#CELL} <= $2 )) || CELL="${CELL:0:$(( $2 - 1 ))}~"
+    printf -v CELL '%s%*s' "$CELL" $(( $2 - ${#CELL} )) ''
+}
+
 show_overview() {
-    local i e d now days cn is up c notes lvl tag text legend=" "
+    local i now days cn up c notes lvl tag text legend=" "
     now="$(date -u +%s)"
     if (( NCERT > 0 )); then
         printf ' %2s  %-12s %-10s %6s  %-34s %-28s %s\n' "#" Type Expires Days Subject Issuer "Signed by"
         for (( i = 1; i <= NCERT; i++ )); do
-            read -r e d _ <<< "$(date_of enddate "$i")"
-            days=$(( (e - now) / 86400 )); (( e <= now )) && days="EXPIRED"
-            cn="$(dn_cn "$(subject "$i")")"; (( ${#cn} > 34 )) && cn="${cn:0:33}~"
-            is="$(dn_cn "$(issuer "$i")")"; (( ${#is} > 28 )) && is="${is:0:27}~"
+            when "${END[i]}"
+            days=$(( (WHEN - now) / 86400 )); (( WHEN <= now )) && days="EXPIRED"
             up="$(up_of "$i")"
             legend="${legend}${up// /_} "
-            printf ' %2d  %-12s %-10s %6s  %-34s %-28s %s\n' "$i" "$(kind "$i")" "$d" "$days" "$cn" "$is" "$up"
+            cell "${SCN[i]}" 34; cn="$CELL"; cell "${ICN[i]}" 28
+            printf ' %2d  %-12s %-10s %6s  %s %s %s\n' "$i" "$(kind "$i")" "$DAY" "$days" "$cn" "$CELL" "$up"
         done
         # One chain: say where it starts and ends (a bundle of CAs: nothing).
         # A server: whether the name is in its certificate, and what it
@@ -690,7 +788,7 @@ show_overview() {
         c="$(chains)"; (( NCERT > 1 )) && [[ "$c" != *$'\n'* ]] || c=""
         notes="$( { [[ -z "$REMOTE" ]] || name_finding "$REMOTE"; sent_findings; } )"
         for (( i = 1; i <= NCERT; i++ )); do
-            [[ -z "${FETCHED[i]:-}" ]] || notes="${notes}${notes:+$'\n'}OK fetched ${i} ($(dn_cn "$(subject "$i")")) from ${FETCHED[i]}"
+            [[ -z "${FETCHED[i]:-}" ]] || notes="${notes}${notes:+$'\n'}OK fetched ${i} (${SCN[i]}) from ${FETCHED[i]}"
         done
         [[ -z "$c$notes" ]] || echo
         [[ -z "$c" ]] || echo " Chain: ${c}"
@@ -706,7 +804,7 @@ show_overview() {
             echo
             [[ "$legend" != *" trust_store "* ]] || echo " trust store: its CA is not in this source, but in this computer's trust store ($(store_where))."
             if [[ "$legend" == *" missing "* ]]; then
-                if [[ -n "$(store_file)" ]]; then
+                if [[ -n "$STORE" ]]; then
                     echo " missing: its CA is neither in this source nor in this computer's trust store: the chain is incomplete."
                 else
                     echo " missing: its CA is not in this source, and no trust store was found on this computer (set CERTLOOK_CAFILE to a PEM file of CA certificates)."
@@ -714,7 +812,7 @@ show_overview() {
                 for (( i = 1; i <= NCERT; i++ )); do
                     [[ "$(up_of "$i")" == missing ]] || continue
                     c="$(issuer_url "$i")"
-                    [[ -z "$c" ]] || echo "   The CA of ${i} ($(dn_cn "$(issuer "$i")")) can be downloaded from ${c} (--complete does it)"
+                    [[ -z "$c" ]] || echo "   The CA of ${i} (${ICN[i]}) can be downloaded from ${c}$(is_http "$c" && echo " (--complete does it)")"
                 done
             fi
         fi
@@ -730,7 +828,7 @@ show_extras() {
     local m
     if [[ -n "$CSR" ]]; then
         ossl req -in "$CSR" -noout -text > "$T/csr.txt" 2>/dev/null
-        echo " CSR: $(ossl req -in "$CSR" -noout -subject -nameopt RFC2253 | sed 's/^subject= *//'), $(ossl req -in "$CSR" -noout -pubkey > "$T/csr.pub" 2>/dev/null; keyinfo "$T/csr.pub")"
+        echo " CSR: $(ossl req -in "$CSR" -noout -subject -nameopt "$NAMEOPT" | sed 's/^subject= *//'), $(ossl req -in "$CSR" -noout -pubkey > "$T/csr.pub" 2>/dev/null; keyinfo "$T/csr.pub")"
         m="$(ext "$T/csr.txt" "Subject Alternative Name")"; [[ -n "$m" ]] && echo "      ${m}"
     fi
     if [[ -n "$KEY" ]]; then
@@ -743,33 +841,34 @@ show_extras() {
 }
 
 show_one() {    # N
-    local i="$1" t="$T/text" s e sd ed now state m p
-    ossl x509 -in "$(cf "$i")" -noout -text > "$t"
-    read -r s sd <<< "$(date_of startdate "$i")"; read -r e ed <<< "$(date_of enddate "$i")"
+    local i="$1" t s sd now state m p
+    text "${PEM[i]}"; t="$TEXT"
+    when "${START[i]}"; s=$WHEN sd="${DAY} ${TIME}"
+    when "${END[i]}"
     now="$(date -u +%s)"
-    if (( e <= now )); then state="EXPIRED"; elif (( s > now )); then state="not valid yet"
-    else state="$(( (e - now) / 86400 )) days left"; fi
+    if (( WHEN <= now )); then state="EXPIRED"; elif (( s > now )); then state="not valid yet"
+    else state="$(( (WHEN - now) / 86400 )) days left"; fi
     echo "== Certificate ${i} of ${NCERT}"
-    row Subject "$(subject "$i")"
-    row Issuer "$(issuer "$i")"
+    row Subject "${SUBJ[i]}"
+    row Issuer "${ISS[i]}"
     row Type "$(kind "$i")"
-    row Valid "${sd} to ${ed} UTC (${state})"
+    row Valid "${sd} to ${DAY} ${TIME} UTC (${state})"
     m="$(ext "$t" "Subject Alternative Name")"; [[ -n "$m" ]] && row Names "$m"
-    ossl x509 -in "$(cf "$i")" -noout -pubkey > "$T/cert.pub"
+    cert_pub "$i" > "$T/cert.pub"
     row Key "$(keyinfo "$T/cert.pub")"
     row Signature "$(sed -n 's/^ *Signature Algorithm: //p' "$t" | head -n 1)"
     m="$(ext "$t" "Key Usage")"; [[ -n "$m" ]] && row "Key usage" "$m"
     m="$(ext "$t" "Extended Key Usage")"; [[ -n "$m" ]] && row "Ext. usage" "$m"
-    row Serial "$(ossl x509 -in "$(cf "$i")" -noout -serial | sed 's/^.*=//')"
+    row Serial "$(ossl x509 -in "${PEM[i]}" -noout -serial | sed 's/^.*=//')"
     row SHA-256 "$(fp "$i" sha256)"
     row SHA-1 "$(fp "$i" sha1)"
     p="${PARENT[i]:-0}"
-    if is_root "$i"; then row "Signed by" "itself (root CA)"
-    elif (( p > 0 )); then row "Signed by" "certificate ${p} ($(dn_cn "$(subject "$p")"))"
-    elif in_store "$i"; then row "Signed by" "$(dn_cn "$(issuer "$i")"): in this computer's trust store, not in this source ($(store_where))"
-    elif [[ -z "$(store_file)" ]]; then row "Signed by" "$(dn_cn "$(issuer "$i")"): missing, not in this source (no trust store found on this computer)"
-    else row "Signed by" "$(dn_cn "$(issuer "$i")"): missing, neither in this source nor in this computer's trust store"; fi
-    m="$(sed -n 's/^ *CA Issuers - URI://p' "$t" | head -n 1)"; [[ -n "$m" ]] && row "Issuer URL" "$m"
+    if is_root "$i"; then row "Signed by" "itself ($(is_ca "$i" && echo "root CA" || echo "self-signed"))"
+    elif (( p > 0 )); then row "Signed by" "certificate ${p} (${SCN[p]})"
+    elif in_store "$i"; then row "Signed by" "${ICN[i]}: in this computer's trust store, not in this source ($(store_where))"
+    elif [[ -z "$STORE" ]]; then row "Signed by" "${ICN[i]}: missing, not in this source (no trust store found on this computer)"
+    else row "Signed by" "${ICN[i]}: missing, neither in this source nor in this computer's trust store"; fi
+    m="$(issuer_url "$i")"; [[ -n "$m" ]] && row "Issuer URL" "$m"
     echo
 }
 
@@ -781,17 +880,19 @@ cmd_show() {
             --pem)  mode=pem ;;
             --public) PUBLIC=1 ;;
             --complete) COMPLETE=1 ;;
-            --pass-file) PASS_FILE="${2:-}"; shift ;;
+            --pass-file) need_value show "$@"; PASS_FILE="$2"; shift ;;
             -h) short_usage; exit 0 ;;
             --help) usage; exit 0 ;;
             -?*) die "show: unknown option $1" ;;
-            *)   if [[ -z "$src" ]]; then src="$1"; else sel="$1"; fi ;;
+            *)   if [[ -z "$src" ]]; then src="$1"; elif [[ -z "$sel" ]]; then sel="$1"
+                 else die "show: one SOURCE and one N (1,3 for several)"; fi ;;
         esac
         shift
     done
     [[ -n "$src" ]] || { short_usage >&2; exit 2; }
     load "$src"
     chain_links
+    [[ "$mode" != summary && $COMPLETE -eq 0 ]] || look_up
     (( COMPLETE )) && complete
     if [[ -z "$sel" && "$mode" == summary ]]; then
         show_overview; return
@@ -801,8 +902,8 @@ cmd_show() {
     for i in ${sel//,/ }; do
         [[ "$i" =~ ^[0-9]+$ ]] && (( i >= 1 && i <= NCERT )) || die "no certificate ${i} (there are ${NCERT})"
         case "$mode" in
-            text)    echo "== Certificate ${i} of ${NCERT}"; ossl x509 -in "$(cf "$i")" -noout -text -nameopt RFC2253; echo ;;
-            pem)     echo "# ${i}: $(dn_cn "$(subject "$i")")"; cat "$(cf "$i")" ;;
+            text)    echo "== Certificate ${i} of ${NCERT}"; ossl x509 -in "${PEM[i]}" -noout -text -nameopt "$NAMEOPT"; echo ;;
+            pem)     echo "# ${i}: ${SCN[i]}"; cat "${PEM[i]}" ;;
             summary) show_one "$i" ;;
         esac
     done
@@ -814,18 +915,26 @@ cmd_show() {
 # save, split
 ###############################################################################
 
+# put FILE OUT [private] - FILE as OUT, with the permissions new files get
+# here, or readable only by the user.
+put() {
+    if [[ -n "${3:-}" ]]; then ( : > "$2" && chmod 600 "$2" && cat "$1" > "$2" ) 2>/dev/null
+    else ( umask "$UMASK"; cat "$1" > "$2" ) 2>/dev/null
+    fi || die "cannot write ${2}"
+}
+
 cmd_save() {
-    local src="" out="" sel="" fmt="" norot=0 keyf="" legacy=0 force=0 list n m pw what
+    local src="" out="" sel="" fmt="" norot=0 keyf="" legacy=0 force=0 list n m what o="$T/out"
     while (( $# > 0 )); do
         case "$1" in
-            -n) sel="${2:-}"; shift ;;
-            -f) fmt="$(lower "${2:-}")"; shift ;;
-            --key) keyf="${2:-}"; shift ;;
+            -n) need_value save "$@"; sel="$2"; shift ;;
+            -f) need_value save "$@"; fmt="$(lower "$2")"; shift ;;
+            --key) need_value save "$@"; keyf="$2"; shift ;;
             --no-root) norot=1 ;;
             --legacy) legacy=1 ;;
             --force) force=1 ;;
             --complete) COMPLETE=1 ;;
-            --pass-file) PASS_FILE="${2:-}"; shift ;;
+            --pass-file) need_value save "$@"; PASS_FILE="$2"; shift ;;
             -h) short_usage; exit 0 ;;
             --help) usage; exit 0 ;;
             -?*) die "save: unknown option $1" ;;
@@ -841,22 +950,26 @@ cmd_save() {
             *) die "${out}: name the format with its extension or -f pem|der|p7b|pfx|key" ;;
         esac
     fi
+    case "$fmt" in pem|der|p7b|pfx|key) ;; *) die "unknown format ${fmt} (pem, der, p7b, pfx, key)" ;; esac
+    [[ -d "$(dirname -- "$out")" ]] || die "${out}: no such directory"
+    [[ ! -d "$out" ]] || die "${out}: is a directory"
     [[ ! -e "$out" || $force -eq 1 ]] || die "${out} exists (--force to replace it)"
     load "$src"
     [[ -z "$keyf" ]] || { KEY="$T/given.key"; ossl pkey -in "$keyf" -out "$KEY" || die "${keyf}: not a readable private key"; }
     chain_links
     if (( COMPLETE )); then
-        n=$NCERT; complete
+        n=$NCERT; look_up; complete
         (( NCERT == n )) || note "downloaded $((NCERT - n)) CA certificate(s) to complete the chain (--complete)"
     fi
 
     if [[ "$fmt" == key ]]; then
         [[ -n "$KEY" ]] || die "no unencrypted private key in ${src}"
-        cp "$KEY" "$out" && chmod 600 "$out" && note "saved ${out}: the private key, unencrypted (only you can read it)"
+        put "$KEY" "$out" private; note "saved ${out}: the private key, unencrypted (only you can read it)"
         return
     fi
     if (( NCERT == 0 )) && [[ -n "$CSR" && ( "$fmt" == pem || "$fmt" == der ) ]]; then
-        ossl req -in "$CSR" -outform "$( [[ $fmt == der ]] && echo DER || echo PEM)" -out "$out" && note "saved ${out}: the CSR"
+        ossl req -in "$CSR" -outform "$( [[ $fmt == der ]] && echo DER || echo PEM)" -out "$o" || die "openssl could not write ${out}"
+        put "$o" "$out"; note "saved ${out}: the CSR"
         return
     fi
     (( NCERT > 0 )) || die "no certificate in ${src}"
@@ -873,26 +986,26 @@ cmd_save() {
         list="$list $n"
     done
     [[ -n "$list" ]] || die "no certificate left to save"
-    : > "$T/out.pem"; for n in $list; do cat "$(cf "$n")" >> "$T/out.pem"; done
-    set -- $list; what="$# certificate(s): $(for n in $list; do printf '%s; ' "$(dn_cn "$(subject "$n")")"; done)"
+    : > "$T/out.pem"; for n in $list; do cat "${PEM[n]}" >> "$T/out.pem"; done
+    set -- $list; what="$# certificate(s): $(for n in $list; do printf '%s; ' "${SCN[n]}"; done)"
     what="${what%; }"
 
     case "$fmt" in
-        pem) cp "$T/out.pem" "$out" ;;
+        pem) o="$T/out.pem" ;;
         der) (( $# == 1 )) || die "DER holds one certificate: choose it with -n N (or save as .pem or .p7b)"
-             ossl x509 -in "$T/out.pem" -outform DER -out "$out" ;;
-        p7b) ossl crl2pkcs7 -nocrl -certfile "$T/out.pem" -outform DER -out "$out" ;;
+             ossl x509 -in "$T/out.pem" -outform DER -out "$o" ;;
+        p7b) ossl crl2pkcs7 -nocrl -certfile "$T/out.pem" -outform DER -out "$o" ;;
         pfx) [[ -n "$KEY" ]] || die "PKCS#12 needs the private key: --key FILE"
-             [[ "$(key_pub "$KEY")" == "$(cert_pub "$(cf "$1")")" ]] || die "the private key does not belong to certificate $1"
-             pw="$(ask_pass "Password for ${out##*/}" twice)"
+             [[ "$(key_pub "$KEY")" == "$(cert_pub "$1")" ]] || die "the private key does not belong to certificate $1"
+             ask_pass "Password for ${out##*/}" twice
              local -a pbe=()
              (( legacy )) && pbe=(-certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1)
-             printf '%s\n' "$pw" | ossl pkcs12 -export -in "$T/out.pem" -inkey "$KEY" \
-                 -name "$(dn_cn "$(subject "$1")")" "${pbe[@]}" -passout stdin -out "$out" \
-                 || die "openssl could not write ${out}"
-             what="$what, with the private key" ;;
-        *) die "unknown format ${fmt} (pem, der, p7b, pfx, key)" ;;
+             printf '%s\n' "$PW" | ossl pkcs12 -export -in "$T/out.pem" -inkey "$KEY" \
+                 -name "${SCN[$1]}" "${pbe[@]}" -passout stdin -out "$o"
+             ;;
     esac || die "openssl could not write ${out}"
+    if [[ "$fmt" == pfx ]]; then put "$o" "$out" private; what="$what, with the private key"
+    else put "$o" "$out"; fi
     note "saved ${out} (${fmt}): ${what}"
 }
 
@@ -903,7 +1016,7 @@ cmd_check() {
         case "$1" in
             --days) days="${2:-}"; shift; [[ "$days" =~ ^[0-9]+$ ]] || die "check: --days takes a number of days" ;;
             --name) name="${2:-}"; shift; [[ -n "$name" ]] || die "check: --name takes a host name or address" ;;
-            --pass-file) PASS_FILE="${2:-}"; shift ;;
+            --pass-file) need_value check "$@"; PASS_FILE="$2"; shift ;;
             -h) short_usage; exit 0 ;;
             --help) usage; exit 0 ;;
             -?*) die "check: unknown option $1" ;;
@@ -914,7 +1027,7 @@ cmd_check() {
     [[ -n "$src" ]] || die "check needs a SOURCE (certlook -h)"
     load "$src"
     (( NCERT > 0 )) || die "${src}: no certificate to check"
-    chain_links
+    chain_links; look_up
     while read -r lvl tag text; do
         [[ "$tag" == chain ]] && text="Chain: ${text}"
         printf '%-5s %s\n' "$lvl" "$text"
@@ -926,32 +1039,34 @@ cmd_check() {
 }
 
 cmd_split() {
-    local src="" dir="." i name f under=0 sep=" "
+    local src="" dir="" i name f under=0 sep=" "
     while (( $# > 0 )); do
         case "$1" in
-            --pass-file) PASS_FILE="${2:-}"; shift ;;
+            --pass-file) need_value split "$@"; PASS_FILE="$2"; shift ;;
             -u|--underscores) under=1 sep="_" ;;
             -h) short_usage; exit 0 ;;
             --help) usage; exit 0 ;;
             -?*) die "split: unknown option $1" ;;
-            *) if [[ -z "$src" ]]; then src="$1"; else dir="$1"; fi ;;
+            *) if [[ -z "$src" ]]; then src="$1"; elif [[ -z "$dir" ]]; then dir="$1"
+               else die "split: one SOURCE and one DIR"; fi ;;
         esac
         shift
     done
-    [[ -n "$src" ]] || die "split needs SOURCE"
-    mkdir -p "$dir" || die "cannot make ${dir}"
+    [[ -n "$src" ]] || die "split needs SOURCE (certlook -h)"
+    dir="${dir:-.}"
     load "$src"
     (( NCERT > 0 )) || die "no certificate in ${src}"
+    ( umask "$UMASK"; mkdir -p "$dir" ) || die "cannot make ${dir}"
     for (( i = 1; i <= NCERT; i++ )); do
-        name="$(dn_cn "$(subject "$i")" | tr '/\\:*?"<>|' '_________')"
+        name="$(printf '%s' "${SCN[i]}" | tr '/\\:*?"<>|' '_________')"
         (( under )) && name="$(printf '%s' "$name" | tr ' ' '_')"
         f="${dir}/${name}.pem"
         if [[ -e "$f" ]]; then
-            [[ "$(ossl x509 -in "$f" -noout -fingerprint -sha256 2>/dev/null)" == "$(ossl x509 -in "$(cf "$i")" -noout -fingerprint -sha256)" ]] \
+            [[ "$(ossl x509 -in "$f" -noout -fingerprint -sha256 2>/dev/null)" == "$(ossl x509 -in "${PEM[i]}" -noout -fingerprint -sha256)" ]] \
                 && { note "${f}: the same certificate is there already"; continue; }
             f="${dir}/${name}${sep}$(fp "$i" sha256 | tr -d ':' | cut -c1-8).pem"
         fi
-        cp "$(cf "$i")" "$f" && echo "$f"
+        put "${PEM[i]}" "$f"; echo "$f"
     done
 }
 
@@ -959,7 +1074,7 @@ case "${1:-}" in
     "")     short_usage >&2; exit 2 ;;
     -h)     short_usage ;;
     --help) usage ;;
-    -V|--version) echo "certlook ${VERSION} ($("$OPENSSL" version))" ;;
+    -V|--version) need_openssl; echo "certlook ${VERSION} ($(ossl version))" ;;
     show)  shift; cmd_show "$@" ;;
     save)  shift; cmd_save "$@" ;;
     check) shift; cmd_check "$@" ;;
