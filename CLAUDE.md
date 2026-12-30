@@ -11,7 +11,8 @@ versions with the same commands and options, and similar output:
   macOS, Linux).
 
 Before a change, read the README, the man page and the [Unreleased]
-section of CHANGELOG.md: they say what certlook does today.
+section of CHANGELOG.md: they say what certlook does today. `NOTES.md` has
+the decisions, the ideas for later and the lessons learned.
 
 ## Rules agreed with the owner
 
@@ -41,8 +42,8 @@ section of CHANGELOG.md: they say what certlook does today.
   `certlook.1`, move `[Unreleased]` in `CHANGELOG.md` to `[X.Y.Z] - date`.
   The owner tags and publishes the release; the release workflow attaches
   the files.
-- **Ideas the owner wants to keep for later** are only written down, not
-  built.
+- **Ideas the owner wants to keep for later** are only written down (in
+  `NOTES.md`), not built.
 
 ## Writing
 
@@ -67,6 +68,13 @@ cryptographers. One word for one thing:
   and Windows with PowerShell 7. Give the exact commands to run, each in
   its own code block. When something fails there, fix the cause, add a
   test for it, and ask for the same command again.
+- Commands for the owner get the code with git over SSH
+  (`git@github.com:krennrobert/certlook.git`), not https or curl.
+- **Instructions and lessons live in this repository:** a rule goes into
+  this file, a decision, an idea or a lesson into `NOTES.md`, in the same
+  commit as the change it comes from. Correct what is out of date instead
+  of adding to it. The repository is public: nothing private, and no
+  security problem that is not fixed yet.
 - Say plainly what was not tested (for example the Mac's LibreSSL, or a
   Windows store certificate with a private key) instead of implying it
   works.
